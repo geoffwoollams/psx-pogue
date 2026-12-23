@@ -1,0 +1,813 @@
+The serial port (SIO1), with a link cable that something outside the core carries: registers, the queue of eight
+characters, flow control, errors, interrupts and timing. The port's whole state is in save states from version 58 on;
+older ones load as before. While a cable is in, PGXP doesn't decide which triangles are left out, so that a console does
+the same with it as without. A state can bring its controllers' buttons and mode along.
+
+diff --git a/src/core/bus.cpp b/src/core/bus.cpp
+index 9240377..e17748f 100644
+--- a/src/core/bus.cpp
++++ b/src/core/bus.cpp
+@@ -782,11 +782,16 @@ ALWAYS_INLINE static TickCount DoSIOAccess(uint32_t offset, uint32_t& value)
+ {
+   if constexpr (type == MemoryAccessType::Read)
+   {
+-    value = g_sio.ReadRegister(FIXUP_HALFWORD_OFFSET(size, offset));
++    value = g_sio.ReadRegister(FIXUP_HALFWORD_OFFSET(size, offset), size == MemoryAccessSize::Word);
+     value = FIXUP_HALFWORD_READ_VALUE(size, offset, value);
+     return 2;
+   }
+   g_sio.WriteRegister(FIXUP_HALFWORD_OFFSET(size, offset), FIXUP_HALFWORD_WRITE_VALUE(size, offset, value));
++  if constexpr (size == MemoryAccessSize::Word)
++  {
++    if (offset == 0x08) // the mode, and the control beside it
++      g_sio.WriteRegister(0x0A, value >> 16);
++  }
+   return 0;
+ }
+ 
+diff --git a/src/core/gte.cpp b/src/core/gte.cpp
+index d33a043..dc2a4d5 100644
+--- a/src/core/gte.cpp
++++ b/src/core/gte.cpp
+@@ -7,6 +7,7 @@
+ #include "host_interface.h"
+ #include "pgxp.h"
+ #include "settings.h"
++#include "sio.h"
+ #include "timing_event.h"
+ #include <algorithm>
+ #include <array>
+@@ -1155,7 +1156,7 @@ void ExecuteInstruction(uint32_t inst_bits)
+     case 0x06:
+     {
+       CPU::AddGTETicks(8);
+-      if (g_settings.gpu_pgxp_enable && g_settings.gpu_pgxp_culling)
++      if (g_settings.gpu_pgxp_enable && g_settings.gpu_pgxp_culling && !g_sio.IsPlugged())
+         Execute_NCLIP_PGXP(inst);
+       else
+         Execute_NCLIP(inst);
+@@ -1279,7 +1280,7 @@ InstructionImpl GetInstructionImpl(uint32_t inst_bits, TickCount* ticks)
+     case 0x06:
+     {
+       *ticks = 8;
+-      if (g_settings.gpu_pgxp_enable && g_settings.gpu_pgxp_culling)
++      if (g_settings.gpu_pgxp_enable && g_settings.gpu_pgxp_culling && !g_sio.IsPlugged())
+         return &Execute_NCLIP_PGXP;
+       else
+         return &Execute_NCLIP;
+diff --git a/src/core/pad.cpp b/src/core/pad.cpp
+index 6cc1285..24a85e0 100644
+--- a/src/core/pad.cpp
++++ b/src/core/pad.cpp
+@@ -78,7 +78,7 @@ bool Pad::DoStateController(StateWrapper& sw, uint32_t i)
+     return false;
+ 
+   if (auto& controller = m_controllers[i]; controller && controller->GetType() == state_controller_type)
+-    return controller->DoState(sw, false);
++    return controller->DoState(sw, m_take_input);
+   else if (auto dummy = Controller::Create(state_controller_type, i); dummy)
+     return dummy->DoState(sw, false);
+ 
+diff --git a/src/core/pad.h b/src/core/pad.h
+index 8241894..a38b335 100644
+--- a/src/core/pad.h
++++ b/src/core/pad.h
+@@ -24,6 +24,9 @@ public:
+   bool DoState(StateWrapper& sw);
+ 
+   Controller* GetController(uint32_t slot) const { return m_controllers[slot].get(); }
++  // With a state comes what its controllers are set to and hold; else they stay as the player has them
++  void SetTakeInput(bool take) { m_take_input = take; }
++
+   void SetController(uint32_t slot, std::unique_ptr<Controller> dev);
+ 
+   MemoryCard* GetMemoryCard(uint32_t slot) { return m_memory_cards[slot].get(); }
+@@ -113,6 +116,7 @@ private:
+   bool DoStateController(StateWrapper& sw, uint32_t i);
+   bool DoStateMemcard(StateWrapper& sw, uint32_t i);
+ 
++  bool m_take_input = false;
+   std::array<std::unique_ptr<Controller>, NUM_CONTROLLER_AND_CARD_PORTS> m_controllers;
+   std::array<std::unique_ptr<MemoryCard>, NUM_CONTROLLER_AND_CARD_PORTS> m_memory_cards;
+ 
+diff --git a/src/core/save_state_version.h b/src/core/save_state_version.h
+index 027db06..bc57970 100644
+--- a/src/core/save_state_version.h
++++ b/src/core/save_state_version.h
+@@ -2,7 +2,7 @@
+ #include "types.h"
+ 
+ static constexpr uint32_t SAVE_STATE_MAGIC = 0x43435544;
+-static constexpr uint32_t SAVE_STATE_VERSION = 57;
++static constexpr uint32_t SAVE_STATE_VERSION = 58;
+ static constexpr uint32_t SAVE_STATE_MINIMUM_VERSION = 42;
+ 
+ #pragma pack(push, 4)
+diff --git a/src/core/sio.cpp b/src/core/sio.cpp
+index fadce2e..0616d8a 100644
+--- a/src/core/sio.cpp
++++ b/src/core/sio.cpp
+@@ -1,63 +1,205 @@
+ #include "sio.h"
+ #include "common/state_wrapper.h"
+-#include "controller.h"
+-#include "host_interface.h"
++#include "cpu_core.h"
++#include "cpu_core_private.h"
+ #include "interrupt_controller.h"
+-#include "memory_card.h"
++#include "timing_event.h"
++#include <algorithm>
+ 
+ SIO g_sio;
+ 
++// From this version of the save states on they have all of the port
++static constexpr uint32_t WHOLE_STATE_VERSION = 58;
++static constexpr uint32_t MAX_ARRIVALS = 4096;
++// How long slices stay short after something was on the cable
++static constexpr TickCount BUSY_TICKS = 65536;
++
+ SIO::SIO() = default;
+ 
+ SIO::~SIO() = default;
+ 
+ void SIO::Initialize()
+ {
++  m_sent_event = TimingEvents::CreateTimingEvent("SIO Sent", 1, 1, SentCallback, this, false);
++  m_arrival_event = TimingEvents::CreateTimingEvent("SIO Arrival", 1, 1, ArrivalCallback, this, false);
++  m_slice_event = TimingEvents::CreateTimingEvent("SIO Slice", 1, 1, SliceCallback, this, false);
+   Reset();
+ }
+ 
+-void SIO::Shutdown() {}
++void SIO::Shutdown()
++{
++  m_exchange = nullptr;
++  m_slice_event.reset();
++  m_arrival_event.reset();
++  m_sent_event.reset();
++}
+ 
+ void SIO::Reset()
+ {
+   SoftReset();
++  m_arrivals.clear();
++  m_arrival_event->Deactivate();
++  TellLines();
++}
++
++void SIO::SoftReset()
++{
++  m_sent_event->Deactivate();
++  m_ctrl = 0;
++  m_mode = 0;
++  m_baud = 0xDC;
++  m_errors = 0;
++  m_fifo.fill(0);
++  m_fifo_count = 0;
++  m_has_waiting = false;
++  m_sending = false;
++  m_timer_start = Now();
+ }
+ 
+ bool SIO::DoState(StateWrapper& sw)
+ {
+-  sw.Do(&m_SIO_CTRL.bits);
+-  sw.Do(&m_SIO_STAT.bits);
+-  sw.Do(&m_SIO_MODE.bits);
+-  sw.Do(&m_SIO_BAUD);
++  if (sw.GetVersion() < WHOLE_STATE_VERSION)
++  {
++    // The registers as they were kept then, 14 bytes; nothing was connected
++    uint32_t status = 0;
++    SoftReset();
++    sw.Do(&m_ctrl);
++    sw.Do(&status);
++    sw.Do(&m_mode);
++    sw.Do(&m_baud);
++    m_ctrl &= CTRL_KEPT;
++    m_arrivals.clear();
++    m_arrival_event->Deactivate();
++    m_slice_event->Deactivate();
++    m_remote_lines = 0;
++    return !sw.HasError();
++  }
++
++  sw.Do(&m_ctrl);
++  sw.Do(&m_mode);
++  sw.Do(&m_baud);
++  sw.Do(&m_errors);
++  sw.Do(&m_fifo);
++  sw.Do(&m_fifo_count);
++  sw.Do(&m_waiting);
++  sw.Do(&m_has_waiting);
++  sw.Do(&m_waiting_enabled);
++  sw.Do(&m_sending);
++  sw.Do(&m_remote_lines);
+ 
++  // Times on the console's clock, which the part of the events has
++  sw.Do(&m_timer_start);
++  uint32_t count = static_cast<uint32_t>(m_arrivals.size());
++  sw.Do(&count);
++  if (sw.IsReading())
++  {
++    m_ctrl &= CTRL_KEPT;
++    m_errors &= STAT_STICKY;
++    m_arrivals.clear();
++    if (sw.HasError() || m_fifo_count > FIFO_SIZE || count > MAX_ARRIVALS)
++    {
++      m_fifo_count = 0;
++      return false;
++    }
++    m_arrivals.resize(count);
++  }
++  for (Arrival& arrival : m_arrivals)
++  {
++    uint8_t kind = static_cast<uint8_t>(arrival.signal.kind);
++    sw.Do(&arrival.due);
++    sw.Do(&arrival.signal.bit_time);
++    sw.Do(&kind);
++    sw.Do(&arrival.signal.value);
++    sw.Do(&arrival.signal.format);
++    arrival.signal.kind = kind ? SIOSignal::Kind::Byte : SIOSignal::Kind::Lines;
++  }
++
++  if (sw.IsReading())
++  {
++    m_sent_event->SetState(m_sending);
++    m_arrival_event->SetState(!m_arrivals.empty());
++    m_slice_event->Deactivate();
++  }
+   return !sw.HasError();
+ }
+ 
+-uint32_t SIO::ReadRegister(uint32_t offset)
++uint32_t SIO::Now()
++{
++  return TimingEvents::GetGlobalTickCounter() + static_cast<uint32_t>(CPU::GetPendingTicks());
++}
++
++uint32_t SIO::GetBitTime() const
++{
++  static constexpr uint32_t FACTORS[4] = {0, 1, 16, 64};
++  const uint32_t factor = FACTORS[m_mode & 3];
++  return std::max((m_baud * factor) & ~1u, factor);
++}
++
++uint32_t SIO::GetCharacterTime() const
++{
++  // Half bits: the start, 5 to 8 of data, parity, and 1, 1.5 or 2 to stop
++  static constexpr uint32_t STOP[4] = {2, 2, 3, 4};
++  const uint32_t halves = 2 + (5 + ((m_mode >> 2) & 3)) * 2 + ((m_mode & (1 << 4)) ? 2 : 0) + STOP[(m_mode >> 6) & 3];
++  return std::max(GetBitTime() * halves / 2, 1u);
++}
++
++uint8_t SIO::GetLines() const
++{
++  return static_cast<uint8_t>(((m_ctrl & CTRL_DTR) ? 1 : 0) | ((m_ctrl & CTRL_RTS) ? 2 : 0) |
++                              ((m_ctrl & CTRL_TX_LEVEL) ? 4 : 0));
++}
++
++uint32_t SIO::GetStatus() const
++{
++  uint32_t status = m_errors;
++  if (!m_has_waiting)
++    status |= STAT_TX_READY;
++  if (!m_has_waiting && !m_sending)
++    status |= STAT_TX_IDLE;
++  if (m_fifo_count > 0)
++    status |= STAT_RX_READY;
++  if (m_remote_lines & 1)
++    status |= STAT_DSR;
++  if (m_remote_lines & 2)
++    status |= STAT_CTS;
++  if (m_remote_lines & 4)
++    status |= STAT_RX_LEVEL;
++  return status;
++}
++
++uint32_t SIO::ReadRegister(uint32_t offset, bool word)
+ {
+   switch (offset)
+   {
+-    case 0x00: // SIO_DATA
++    case 0x00: // SIO_DATA: a word takes four characters, anything smaller one
+     {
+-      const uint8_t value = 0xFF;
+-      return (static_cast<uint32_t>(value) | (static_cast<uint32_t>(value) << 8) | (static_cast<uint32_t>(value) << 16) |
+-              (static_cast<uint32_t>(value) << 24));
++      uint32_t value = 0;
++      for (uint32_t i = 0; i < 4; i++)
++        value |= static_cast<uint32_t>(m_fifo[i]) << (i * 8);
++      for (uint32_t i = 0; i < (word ? 4u : 1u); i++)
++        Pop();
++      return value;
+     }
+ 
+     case 0x04: // SIO_STAT
++    case 0x06:
+     {
+-      const uint32_t bits = m_SIO_STAT.bits;
+-      return bits;
++      if (!m_exchange && m_look)
++        m_look();
++      // The timer runs down from half a bit's time
++      const uint32_t reload = std::max(GetBitTime() / 2, 1u);
++      const uint32_t timer = (reload - 1 - (Now() - m_timer_start) % reload) & 0x1FFFFF;
++      return (GetStatus() | (timer << 11)) >> ((offset & 2) * 8);
+     }
+ 
+     case 0x08: // SIO_MODE
+-      return static_cast<uint32_t>(m_SIO_MODE.bits);
++      return m_mode | (word ? static_cast<uint32_t>(m_ctrl) << 16 : 0);
+ 
+     case 0x0A: // SIO_CTRL
+-      return static_cast<uint32_t>(m_SIO_CTRL.bits);
++      return m_ctrl;
+ 
+     case 0x0E: // SIO_BAUD
+-      return static_cast<uint32_t>(m_SIO_BAUD);
++      return m_baud;
+ 
+     default:
+       return UINT32_C(0xFFFFFFFF);
+@@ -68,35 +210,252 @@ void SIO::WriteRegister(uint32_t offset, uint32_t value)
+ {
+   switch (offset)
+   {
+-    case 0x0A: // SIO_CTRL
+-      m_SIO_CTRL.bits = static_cast<uint16_t>(value);
+-      if (m_SIO_CTRL.RESET)
+-        SoftReset();
+-
++    case 0x00: // SIO_DATA
++      m_waiting = static_cast<uint8_t>(value);
++      m_has_waiting = true;
++      m_waiting_enabled = (m_ctrl & CTRL_TXEN) != 0;
++      m_activity++;
++      TryToSend();
+       break;
+ 
+     case 0x08: // SIO_MODE
+-      m_SIO_MODE.bits = static_cast<uint16_t>(value);
++      m_mode = static_cast<uint16_t>(value & 0xFF);
++      TryToSend();
+       break;
+ 
+-    case 0x0E:
+-      m_SIO_BAUD = static_cast<uint16_t>(value);
++    case 0x0A: // SIO_CTRL
++      SetControl(static_cast<uint16_t>(value));
++      break;
++
++    case 0x0E: // SIO_BAUD
++      m_baud = static_cast<uint16_t>(value);
++      m_timer_start = Now();
+       break;
+ 
+-    case 0x00: // SIO_DATA
+     default:
+       break;
+   }
+ }
+ 
+-void SIO::SoftReset()
++void SIO::SetControl(uint16_t value)
++{
++  if (value & CTRL_RESET)
++  {
++    SoftReset();
++    TellLines();
++    return;
++  }
++
++  if (!m_exchange && m_look && (value & ~m_ctrl & (CTRL_DTR | CTRL_RTS)))
++    m_look();
++  m_ctrl = value & CTRL_KEPT;
++  if (!(m_ctrl & CTRL_RXEN))
++  {
++    m_fifo.fill(0);
++    m_fifo_count = 0;
++  }
++  // With its cause still there the interrupt comes again at once
++  if (value & CTRL_ACK)
++    m_errors = 0;
++  TellLines();
++  TryToSend();
++}
++
++void SIO::UpdateInterrupt()
++{
++  if (m_errors & STAT_IRQ)
++    return;
++
++  const uint32_t status = GetStatus();
++  if (((m_ctrl & CTRL_TX_IRQ) && (status & (STAT_TX_READY | STAT_TX_IDLE))) ||
++      ((m_ctrl & CTRL_RX_IRQ) && m_fifo_count >= (1u << ((m_ctrl >> 8) & 3))) ||
++      ((m_ctrl & CTRL_DSR_IRQ) && (status & STAT_DSR)))
++  {
++    m_errors |= STAT_IRQ;
++    g_interrupt_controller.InterruptRequest(InterruptController::IRQ::SIO);
++  }
++}
++
++void SIO::TryToSend()
++{
++  if (m_has_waiting && !m_sending && !m_expecting && (m_remote_lines & 2) && (m_waiting_enabled || (m_ctrl & CTRL_TXEN)) &&
++      GetBitTime() != 0)
++  {
++    // It is at the other end when its last bit is
++    const uint32_t time = GetCharacterTime();
++    m_has_waiting = false;
++    m_sending = true;
++    Tell(SIOSignal::Kind::Byte, m_waiting & (0xFF >> (3 - ((m_mode >> 2) & 3))), time);
++    m_sent_event->SetIntervalAndSchedule(static_cast<TickCount>(time));
++  }
++  UpdateInterrupt();
++}
++
++void SIO::SentCallback(void* param, TickCount ticks, TickCount ticks_late)
+ {
+-  m_SIO_CTRL.bits = 0;
+-  m_SIO_STAT.bits = 0;
+-  m_SIO_STAT.DSRINPUTLEVEL = true;
+-  m_SIO_STAT.CTSINPUTLEVEL = true;
+-  m_SIO_STAT.TXDONE = true;
+-  m_SIO_STAT.TXRDY = true;
+-  m_SIO_MODE.bits = 0;
+-  m_SIO_BAUD = 0xDC;
++  SIO* const sio = static_cast<SIO*>(param);
++  sio->m_sent_event->Deactivate();
++  sio->m_sending = false;
++  sio->TryToSend();
++}
++
++void SIO::Tell(SIOSignal::Kind kind, uint8_t value, uint32_t delay)
++{
++  if (!m_exchange)
++    return;
++
++  // Nothing is there sooner than the other console waits for: a slice later
++  const uint32_t at = (Now() - m_slice_start) + std::max(delay, static_cast<uint32_t>(m_slice));
++  const SIOSignal signal = {at, GetBitTime(), kind, value, static_cast<uint8_t>(m_mode & 0x3C)};
++  if (m_out_count < MAX_SIGNALS)
++    m_out[m_out_count++] = signal;
++  else if (kind == SIOSignal::Kind::Lines)
++    m_out[MAX_SIGNALS - 1] = signal; // how they are in the end is what counts
++}
++
++void SIO::TellLines()
++{
++  const uint8_t lines = GetLines();
++  if (lines == m_told_lines)
++    return;
++
++  m_told_lines = lines;
++  m_activity++;
++  Tell(SIOSignal::Kind::Lines, lines, 0);
++}
++
++void SIO::ScheduleArrival()
++{
++  if (m_arrivals.empty())
++    m_arrival_event->Deactivate();
++  else
++  {
++    const int32_t left = static_cast<int32_t>(m_arrivals.front().due - Now());
++    m_arrival_event->SetIntervalAndSchedule(std::max(left, 1));
++  }
++}
++
++void SIO::ArrivalCallback(void* param, TickCount ticks, TickCount ticks_late)
++{
++  SIO* const sio = static_cast<SIO*>(param);
++  const uint32_t now = Now();
++  size_t count = 0;
++  while (count < sio->m_arrivals.size() && static_cast<int32_t>(sio->m_arrivals[count].due - now) <= 0)
++    sio->Receive(sio->m_arrivals[count++].signal);
++  sio->m_arrivals.erase(sio->m_arrivals.begin(), sio->m_arrivals.begin() + count);
++  sio->ScheduleArrival();
++}
++
++void SIO::Receive(const SIOSignal& signal)
++{
++  if (signal.kind == SIOSignal::Kind::Lines)
++  {
++    m_remote_lines = signal.value & 7;
++    TryToSend();
++    return;
++  }
++
++  const uint32_t bit_time = GetBitTime();
++  if (!(m_ctrl & CTRL_RXEN) || bit_time == 0)
++    return;
++
++  // Half a bit off at the end of a character is where it goes wrong
++  const uint32_t off = (bit_time > signal.bit_time) ? (bit_time - signal.bit_time) : (signal.bit_time - bit_time);
++  uint8_t value = signal.value;
++  if (off > bit_time / 20)
++  {
++    value = static_cast<uint8_t>(~value);
++    m_errors |= STAT_FRAMING;
++  }
++  else if (((m_mode ^ signal.format) & 0x30) != 0 && (m_mode & 0x10))
++    m_errors |= STAT_PARITY;
++  Push(value);
++  UpdateInterrupt();
++}
++
++void SIO::Push(uint8_t value)
++{
++  if (m_fifo_count == FIFO_SIZE)
++  {
++    m_fifo[FIFO_SIZE - 1] = value;
++    m_errors |= STAT_OVERRUN;
++    return;
++  }
++
++  // All that is unused gets it: reading past the end finds the last one again
++  std::fill(m_fifo.begin() + m_fifo_count, m_fifo.end(), value);
++  m_fifo_count++;
++}
++
++uint8_t SIO::Pop()
++{
++  const uint8_t value = m_fifo[0];
++  std::copy(m_fifo.begin() + 1, m_fifo.end(), m_fifo.begin());
++  m_fifo[FIFO_SIZE - 1] = 0;
++  if (m_fifo_count > 0)
++    m_fifo_count--;
++  return value;
++}
++
++void SIO::Plug(Exchange exchange, TickCount quiet_slice, TickCount busy_slice)
++{
++  m_exchange = exchange;
++  m_expecting = false;
++  m_slice = quiet_slice;
++  m_quiet_slice = quiet_slice;
++  m_busy_slice = busy_slice;
++  m_busy_for = 0;
++  m_slice_start = Now();
++  m_out_count = 0;
++  m_slice_event->SetIntervalAndSchedule(m_slice);
++  m_told_lines = GetLines();
++  Tell(SIOSignal::Kind::Lines, m_told_lines, 0);
++}
++
++void SIO::Expect(uint8_t lines)
++{
++  if (m_exchange)
++    return;
++  m_expecting = true;
++  m_remote_lines = lines & 7;
++}
++
++void SIO::Unplug()
++{
++  m_exchange = nullptr;
++  m_expecting = false;
++  m_slice_event->Deactivate();
++  m_arrivals.clear();
++  m_arrival_event->Deactivate();
++  m_remote_lines = 0;
++}
++
++void SIO::SliceCallback(void* param, TickCount ticks, TickCount ticks_late)
++{
++  SIO* const sio = static_cast<SIO*>(param);
++  SIOSignal in[MAX_SIGNALS];
++  const int count = sio->m_exchange ? sio->m_exchange(sio->m_out.data(), sio->m_out_count, in, static_cast<uint32_t>(sio->m_slice)) : -1;
++  const bool is_busy = sio->m_out_count > 0 || count > 0;
++  sio->m_out_count = 0;
++  if (count < 0)
++  {
++    sio->Unplug();
++    return;
++  }
++
++  for (int i = 0; i < count && sio->m_arrivals.size() < MAX_ARRIVALS; i++)
++  {
++    const Arrival arrival = {sio->m_slice_start + in[i].at, in[i]};
++    auto place = sio->m_arrivals.end();
++    while (place != sio->m_arrivals.begin() && static_cast<int32_t>((place - 1)->due - arrival.due) > 0)
++      --place;
++    sio->m_arrivals.insert(place, arrival);
++  }
++  sio->m_slice_start += static_cast<uint32_t>(sio->m_slice);
++  sio->m_busy_for = is_busy ? BUSY_TICKS : std::max(sio->m_busy_for - sio->m_slice, 0);
++  sio->m_slice = (sio->m_busy_for > 0) ? sio->m_busy_slice : sio->m_quiet_slice;
++  const int32_t left = static_cast<int32_t>(sio->m_slice_start + static_cast<uint32_t>(sio->m_slice) - Now());
++  sio->m_slice_event->SetIntervalAndSchedule(std::max(left, 1));
++  if (count > 0)
++    sio->ScheduleArrival();
+ }
+diff --git a/src/core/sio.h b/src/core/sio.h
+index 04bfcee..0bb7cdf 100644
+--- a/src/core/sio.h
++++ b/src/core/sio.h
+@@ -1,18 +1,39 @@
+ #pragma once
+-#include "common/bitfield.h"
+-#include "common/fifo_queue.h"
+ #include "types.h"
+ #include <array>
+ #include <memory>
+ 
++#include <vector>
++
+ class StateWrapper;
++class TimingEvent;
++
++// What one console's port does to the other's, over a link cable
++struct SIOSignal
++{
++  enum class Kind : uint8_t
++  {
++    Lines, // value: bit 0 DTR, bit 1 RTS, bit 2 the level of an idle TX
++    Byte   // value: the character
++  };
+ 
+-class Controller;
+-class MemoryCard;
++  uint32_t at;       // ticks from the start of its slice until it reaches the other console
++  uint32_t bit_time; // ticks for a bit: a receiver set to another speed gets rubbish
++  Kind kind;
++  uint8_t value;
++  uint8_t format;    // bits 2-5 of the sender's mode: length and parity
++};
+ 
+ class SIO
+ {
+ public:
++  static constexpr uint32_t MAX_SIGNALS = 192; // of a slice
++
++  // At the end of each slice of emulated time: takes what this console did in it, waits until the other is as far, and
++  // gives what that one did. Returns how many there are in `in`, or a negative number if the cable is pulled out.
++  // `ticks` is how long the slice was
++  using Exchange = int (*)(const SIOSignal* out, uint32_t count, SIOSignal* in, uint32_t ticks);
++
+   SIO();
+   ~SIO();
+ 
+@@ -21,61 +42,116 @@ public:
+   void Reset();
+   bool DoState(StateWrapper& sw);
+ 
+-  uint32_t ReadRegister(uint32_t offset);
++  uint32_t ReadRegister(uint32_t offset, bool word = false);
+   void WriteRegister(uint32_t offset, uint32_t value);
+ 
++  // A cable to a console that runs elsewhere. Both ends count the slices from here, and what one does reaches the other
++  // no sooner than a slice later. Slices are short from when something is on the cable until nothing has been for a
++  // while: a game that waits for an answer to every few bytes would wait too long for them. Both see the same, and so take
++  // the same slices.
++  void Plug(Exchange exchange, TickCount quiet_slice, TickCount busy_slice);
++  void Unplug();
++  bool IsPlugged() const { return m_exchange != nullptr; }
++
++  // `look` is called when the game wants to know who is there, with no cable in: before it reads the status, and before it
++  // raises its lines
++  void SetLook(void (*look)()) { m_look = look; }
++  // A console is there, with these lines, and the cable will be in before long. Until then nothing is sent
++  void Expect(uint8_t lines);
++  uint8_t GetLines() const;
++  uint8_t GetRemoteLines() const { return m_remote_lines; }
++
++  // Whether the game has the port switched on
++  bool InUse() const { return (m_ctrl & (CTRL_TXEN | CTRL_DTR | CTRL_RXEN | CTRL_RTS)) != 0; }
++  // Counts what the game sends and the times it switches lines
++  uint32_t GetActivity() const { return m_activity; }
++
+ private:
+-  union SIO_CTRL
++  enum : uint16_t
+   {
+-    uint16_t bits;
+-
+-    BitField<uint16_t, bool, 0, 1> TXEN;
+-    BitField<uint16_t, bool, 1, 1> DTROUTPUT;
+-    BitField<uint16_t, bool, 2, 1> RXEN;
+-    BitField<uint16_t, bool, 3, 1> TXOUTPUT;
+-    BitField<uint16_t, bool, 4, 1> ACK;
+-    BitField<uint16_t, bool, 5, 1> RTSOUTPUT;
+-    BitField<uint16_t, bool, 6, 1> RESET;
+-    BitField<uint16_t, uint8_t, 8, 2> RXIMODE;
+-    BitField<uint16_t, bool, 10, 1> TXINTEN;
+-    BitField<uint16_t, bool, 11, 1> RXINTEN;
+-    BitField<uint16_t, bool, 12, 1> ACKINTEN;
++    CTRL_TXEN = 1 << 0,
++    CTRL_DTR = 1 << 1,
++    CTRL_RXEN = 1 << 2,
++    CTRL_TX_LEVEL = 1 << 3,
++    CTRL_ACK = 1 << 4,
++    CTRL_RTS = 1 << 5,
++    CTRL_RESET = 1 << 6,
++    CTRL_TX_IRQ = 1 << 10,
++    CTRL_RX_IRQ = 1 << 11,
++    CTRL_DSR_IRQ = 1 << 12,
++    CTRL_KEPT = 0x1FAF
+   };
+-
+-  union SIO_STAT
++  enum : uint32_t
+   {
+-    uint32_t bits;
+-
+-    BitField<uint32_t, bool, 0, 1> TXRDY;
+-    BitField<uint32_t, bool, 1, 1> RXFIFONEMPTY;
+-    BitField<uint32_t, bool, 2, 1> TXDONE;
+-    BitField<uint32_t, bool, 3, 1> RXPARITY;
+-    BitField<uint32_t, bool, 4, 1> RXFIFOOVERRUN;
+-    BitField<uint32_t, bool, 5, 1> RXBADSTOPBIT;
+-    BitField<uint32_t, bool, 6, 1> RXINPUTLEVEL;
+-    BitField<uint32_t, bool, 7, 1> DSRINPUTLEVEL;
+-    BitField<uint32_t, bool, 8, 1> CTSINPUTLEVEL;
+-    BitField<uint32_t, bool, 9, 1> INTR;
+-    BitField<uint32_t, uint32_t, 11, 15> TMR;
++    STAT_TX_READY = 1 << 0,
++    STAT_RX_READY = 1 << 1,
++    STAT_TX_IDLE = 1 << 2,
++    STAT_PARITY = 1 << 3,
++    STAT_OVERRUN = 1 << 4,
++    STAT_FRAMING = 1 << 5,
++    STAT_RX_LEVEL = 1 << 6,
++    STAT_DSR = 1 << 7,
++    STAT_CTS = 1 << 8,
++    STAT_IRQ = 1 << 9
+   };
++  static constexpr uint32_t STAT_STICKY = STAT_PARITY | STAT_OVERRUN | STAT_FRAMING | STAT_IRQ;
++  static constexpr uint32_t FIFO_SIZE = 8;
+ 
+-  union SIO_MODE
++  struct Arrival
+   {
+-    uint16_t bits;
+-
+-    BitField<uint16_t, uint8_t, 0, 2> reload_factor;
+-    BitField<uint16_t, uint8_t, 2, 2> character_length;
+-    BitField<uint16_t, bool, 4, 1> parity_enable;
+-    BitField<uint16_t, uint8_t, 5, 1> parity_type;
+-    BitField<uint16_t, uint8_t, 6, 2> stop_bit_length;
++    uint32_t due; // on the console's clock
++    SIOSignal signal;
+   };
+ 
++  static uint32_t Now();
+   void SoftReset();
++  uint32_t GetStatus() const;
++  uint32_t GetBitTime() const;     // 0: the clock is stopped
++  uint32_t GetCharacterTime() const;
++  void SetControl(uint16_t value);
++  void UpdateInterrupt();
++  void TryToSend();
++  void Tell(SIOSignal::Kind kind, uint8_t value, uint32_t delay);
++  void TellLines();
++  void Receive(const SIOSignal& signal);
++  void Push(uint8_t value);
++  uint8_t Pop();
++  void ScheduleArrival();
++
++  static void SentCallback(void* param, TickCount ticks, TickCount ticks_late);
++  static void ArrivalCallback(void* param, TickCount ticks, TickCount ticks_late);
++  static void SliceCallback(void* param, TickCount ticks, TickCount ticks_late);
++
++  uint16_t m_ctrl = 0;
++  uint16_t m_mode = 0;
++  uint16_t m_baud = 0;
++  uint32_t m_errors = 0;           // the sticky bits of the status
++  std::array<uint8_t, FIFO_SIZE> m_fifo = {};
++  uint32_t m_fifo_count = 0;
++  uint8_t m_waiting = 0;           // written and not started
++  bool m_has_waiting = false;
++  bool m_waiting_enabled = false;  // TXEN as it was written
++  bool m_sending = false;
++  uint8_t m_remote_lines = 0;
++  uint32_t m_timer_start = 0;
++  std::vector<Arrival> m_arrivals; // the soonest first
++
++  std::unique_ptr<TimingEvent> m_sent_event;
++  std::unique_ptr<TimingEvent> m_arrival_event;
++  std::unique_ptr<TimingEvent> m_slice_event;
+ 
+-  SIO_CTRL m_SIO_CTRL = {};
+-  SIO_STAT m_SIO_STAT = {};
+-  SIO_MODE m_SIO_MODE = {};
+-  uint16_t m_SIO_BAUD = 0;
++  Exchange m_exchange = nullptr;
++  void (*m_look)() = nullptr;
++  bool m_expecting = false;
++  TickCount m_slice = 0;
++  TickCount m_quiet_slice = 0;
++  TickCount m_busy_slice = 0;
++  TickCount m_busy_for = 0;
++  uint32_t m_slice_start = 0;
++  uint8_t m_told_lines = 0;
++  std::array<SIOSignal, MAX_SIGNALS> m_out = {};
++  uint32_t m_out_count = 0;
++  uint32_t m_activity = 0;
+ };
+ 
+-extern SIO g_sio;
+\ No newline at end of file
++extern SIO g_sio;

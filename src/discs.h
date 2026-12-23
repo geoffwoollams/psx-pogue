@@ -31,6 +31,8 @@ struct Game
 
 // The games at a path: an image, a playlist, or a folder with any of them somewhere inside
 std::vector<Game> FindGames(const fs::path& path, Problem* problem);
+// The same for two images of the same disc, and for no others
+uint64_t Fingerprint(const fs::path& path, int part);
 int PrintGames(const std::string& path);
 
 } // namespace pogue

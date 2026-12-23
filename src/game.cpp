@@ -6,6 +6,7 @@
 #include "discs.h"
 #include "graphics.h"
 #include "input.h"
+#include "link.h"
 #include "script.h"
 #include "settings.h"
 #include "states.h"
@@ -44,6 +45,7 @@ struct Runner
   std::string name; // for screenshots
   Game game;
   bool running = true, paused = false;
+  bool wants_pause = false; // the menu does
   bool menu = true; // there is one
   bool fast = false; // as fast as it goes, without sound: for tests
   int next_disc = -1, tray = 0; // the disc to put in, once the tray has been open that many frames
@@ -206,6 +208,12 @@ void ShowDiscs()
 
 void ChangeDisc(int disc)
 {
+  if (link::Linked())
+  {
+    Log("disc: not while the link cable is in");
+    ShowDiscs();
+    return;
+  }
   if (disc < 0 || disc >= core::Discs() || (r.next_disc < 0 && disc == core::CurrentDisc())) return;
   Log("disc: %d of %d", disc + 1, core::Discs());
   if (r.next_disc < 0 && !core::OpenTray()) return;
@@ -235,6 +243,11 @@ bool SaveState(int slot)
 
 bool LoadState(int slot)
 {
+  if (link::Linked())
+  {
+    Log("state %d: not loaded while the link cable is in", slot + 1);
+    return false;
+  }
   const uint64_t start = SDL_GetTicks();
   const bool worked = states::Load(slot);
   Log("state %d: %s in %d ms", slot + 1, worked ? "loaded" : "error not loaded", int(SDL_GetTicks() - start));
@@ -283,8 +296,7 @@ void DoActions()
         break;
       case POGUE_OVERLAY_MENU_CLOSED: input::TakeUp(); break;
       case POGUE_OVERLAY_SET_PAUSED:
-        r.paused = action.a;
-        audio::SetPaused(r.paused);
+        r.wants_pause = action.a;
         break;
       case POGUE_OVERLAY_SAVE_STATE: pogue_overlay_state_result(r.overlay, SaveState(action.a)); break;
       case POGUE_OVERLAY_LOAD_STATE: pogue_overlay_state_result(r.overlay, LoadState(action.a)); break;
@@ -341,7 +353,7 @@ void ChooseVsync()
   static const bool x11 = std::string_view(SDL_GetCurrentVideoDriver()) == "x11";
   const double display = video::DisplayRate(), times = std::round(display / core::Rate());
   const bool same = times >= 1 && std::abs(display / times / core::Rate() - 1) < 0.007;
-  r.vsync = same && !r.vsync_failed && !r.fast;
+  r.vsync = same && !r.vsync_failed && !r.fast && !link::Linked();
   // Else the clock decides. X11 without a compositor would show parts of two pictures, and there a hidden window doesn't
   // wait, as it can on Wayland, which never shows parts
   video::SetVsync(r.vsync ? int(times) : x11 && !r.fast);
@@ -356,7 +368,8 @@ void Pace()
     ChooseVsync();
     r.due = now;
   }
-  r.due += period;
+  r.due += period + uint64_t(double(period) * link::Stretch());
+  if (link::Waited() && r.due < now + period) r.due = now + period;
   if (r.fast) return;
   // Held up for long: go on from here rather than hurry after it
   if (now > r.due + 4 * period) r.due = now;
@@ -469,6 +482,7 @@ void DoScript(const std::vector<std::string>& words)
     Log("report: %.2f frames a second, longest %.1f ms; sound waiting %.1f/%.1f/%.1f ms, ran out %d times", r.fps, double(r.longest) / 1e6,
         sound.lowest, sound.average, sound.highest, sound.ran_out);
     r.longest = 0;
+    if (link::Linked()) link::Report();
   }
   else Log("error script: %s?", what.c_str());
 }
@@ -516,9 +530,12 @@ bool WantsOut(uint64_t stuck)
 
 void Loop()
 {
+  bool turn = true;
   while (r.running && !watch::Ending())
   {
-    script::Run(DoScript);
+    // A turn that only waited for the other computer isn't one
+    if (turn) script::Run(DoScript);
+    turn = true;
     if (!r.running) break;
     SDL_Event event;
     if (r.paused && !r.fast)
@@ -531,15 +548,25 @@ void Loop()
     pogue_overlay_sdl3_update(r.helper);
     DoActions();
     if (!r.running) break;
+    link::Update(!r.wants_pause);
+    if (const bool pause = r.wants_pause && !link::Linked(); pause != r.paused)
+    {
+      r.paused = pause;
+      audio::SetPaused(pause);
+    }
+    if (static bool was; was != link::Linked()) was = !was, r.due = 0;
     if (!r.mouse_hidden && !pogue_overlay_has_input(r.overlay) && SDL_GetTicks() - r.mouse_at > MOUSE_IDLE)
       SDL_HideCursor(), r.mouse_hidden = true;
-    if (!r.paused)
+    const bool runs = !r.paused && link::CanRun();
+    if (runs)
     {
+      link::Begin();
       {
         const watch::Away away;
         HangHere("frame");
         core::RunFrame();
       }
+      link::Done();
       UpdateTray();
       cards::Update();
     }
@@ -553,6 +580,11 @@ void Loop()
     if (r.paused)
     {
       r.due = 0, r.measured_at = 0, r.longest_reset = true;
+      continue;
+    }
+    if (!runs)
+    {
+      turn = false;
       continue;
     }
     MeasurePace();
@@ -677,10 +709,21 @@ int Play(const Launch& launch)
   r.mouse_at = SDL_GetTicks();
   Log("started in %d ms", int(SDL_GetTicks() - started));
 
+  link::Game cable;
+  for (int disc = 0; disc < core::Discs(); ++disc)
+  {
+    const bool each = core::Discs() == int(r.game.discs.size());
+    cable.discs.emplace_back(r.game.discs[each ? size_t(disc) : 0].path, each ? 0 : disc);
+  }
+  cable.image = start.game;
+  cable.folder = core_folder;
+  cable.players = start.players;
+  link::Open(cable);
   watch::Look(WantsOut);
   Loop();
   Log(watch::Ending() ? "told to end" : "ended");
   watch::End();
+  link::Close();
   const bool saved = cards::Flush();
   core::Unload();
   if (!saved) return Fail("card-not-saved", "a memory card can't be written to " + cards_folder.string()), End(1);

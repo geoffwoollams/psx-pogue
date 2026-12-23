@@ -11,6 +11,8 @@ namespace pogue {
 std::string Set(const std::string& text);
 const std::string& Get(const std::string& name);
 bool On(const std::string& name);
+// The core's own settings that were given, as NAME=VALUE
+std::vector<std::string> GivenToCore();
 int PrintSettings();
 
 // What the core is told, by the names in libretro_core_options.h without "swanstation_". `picture_height` is of the

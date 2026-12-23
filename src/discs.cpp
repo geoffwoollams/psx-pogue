@@ -630,6 +630,27 @@ std::vector<Game> FindGames(const fs::path& given, Problem* problem)
   return games;
 }
 
+uint64_t Fingerprint(const fs::path& path, int part)
+{
+  std::unique_ptr<CDImage> image = CDImage::Open(path.c_str(), CDImage::OpenFlags::None, nullptr);
+  if (!image || !image->GetTrackCount() || (part && !image->SwitchSubImage(uint32_t(part), nullptr))) return 0;
+  std::vector<uint32_t> places;
+  for (uint32_t track = 1; track <= image->GetTrackCount(); ++track)
+    places.push_back(uint32_t(image->GetTrackStartMSFPosition(uint8_t(track)).ToLBA())), places.push_back(uint32_t(image->GetTrackLength(uint8_t(track))));
+  uint64_t sum = XXH64(places.data(), places.size() * sizeof places[0], 0);
+  // The licence, the list of files and what follows it, and a few from all over
+  std::vector<uint32_t> sectors;
+  const uint32_t length = image->GetTrackLength(1);
+  for (uint32_t i = 4; i < 48; ++i) sectors.push_back(i);
+  for (uint32_t i = 1; i < 12; ++i) sectors.push_back(uint32_t(uint64_t(length) * i / 12));
+  for (const uint32_t sector : sectors)
+  {
+    uint8_t data[CDImage::DATA_SECTOR_SIZE] = {};
+    if (sector < length && image->Seek(1, sector) && image->Read(CDImage::ReadMode::DataOnly, 1, data) == 1) sum = XXH64(data, sizeof data, sum);
+  }
+  return sum ? sum : 1;
+}
+
 int PrintGames(const std::string& path)
 {
   Problem problem;

@@ -8,7 +8,7 @@ namespace pogue {
 
 namespace {
 
-constexpr int PORTS = 8;
+constexpr int PORTS = Pads::PORTS;
 
 struct Key
 {
@@ -71,6 +71,8 @@ struct Device
 std::map<std::string, int> s_players; // a device's id: its port
 std::map<SDL_JoystickID, Device> s_devices; // 0: the keyboard
 bool s_sticks_steer;
+Pads s_fixed;
+bool s_is_fixed;
 
 int PortOf(const std::string& id)
 {
@@ -239,7 +241,8 @@ void TakeUp()
       device.axes[axis] = SDL_GetGamepadAxis(device.gamepad, SDL_GamepadAxis(axis));
 }
 
-int16_t State(unsigned port, unsigned device, unsigned index, unsigned id)
+namespace {
+int16_t Held(unsigned port, unsigned device, unsigned index, unsigned id)
 {
   if (device == RETRO_DEVICE_ANALOG)
   {
@@ -266,6 +269,34 @@ int16_t State(unsigned port, unsigned device, unsigned index, unsigned id)
     if (y > 16000) buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
   }
   return id == RETRO_DEVICE_ID_JOYPAD_MASK ? int16_t(buttons) : int16_t(id < 16 && buttons >> id & 1);
+}
+} // namespace
+
+Pads Now()
+{
+  Pads pads;
+  for (unsigned port = 0; port < unsigned(PORTS); ++port)
+  {
+    pads.port[port].buttons = uint16_t(Held(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK));
+    for (unsigned axis = 0; axis < 4; ++axis)
+      pads.port[port].axes[axis] = std::max<int16_t>(Held(port, RETRO_DEVICE_ANALOG, axis / 2, axis % 2), -32767);
+  }
+  return pads;
+}
+
+void Fix(const Pads* pads)
+{
+  s_is_fixed = pads;
+  if (pads) s_fixed = *pads;
+}
+
+int16_t State(unsigned port, unsigned device, unsigned index, unsigned id)
+{
+  if (!s_is_fixed || port >= unsigned(PORTS)) return Held(port, device, index, id);
+  const auto& held = s_fixed.port[port];
+  if (device == RETRO_DEVICE_ANALOG) return index < 2 && id < 2 ? held.axes[index * 2 + id] : int16_t(0);
+  if (device != RETRO_DEVICE_JOYPAD) return 0;
+  return id == RETRO_DEVICE_ID_JOYPAD_MASK ? int16_t(held.buttons) : int16_t(id < 16 && held.buttons >> id & 1);
 }
 
 bool Rumble(unsigned port, retro_rumble_effect effect, uint16_t strength)

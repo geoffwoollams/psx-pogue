@@ -22,6 +22,8 @@ void Log(const char* format, ...) __attribute__((format(printf, 1, 2)));
 // added to
 void StartLog(bool add);
 int LogFile();
+// Lines go to this open file, each with this ahead of it
+void LogTo(int file, const char* ahead);
 
 // PSX_POGUE_DATA, or psx-pogue in the desktop's folder for data
 fs::path DataFolder();

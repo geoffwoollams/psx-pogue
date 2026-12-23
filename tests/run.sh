@@ -252,13 +252,169 @@ LP_NO_RAST=true play heldup "$game" 0 <<< "50 later 1 keys
 90 quit"
 grep -q "force\|told" "$work/heldup/data/log.txt" && bad "a game that was held up is ended" || ok
 echo "$passed $failed" > "$work/5.count"; } > "$work/5.log" 2>&1 &
+wait # those before are timed
+
+# Two consoles and a link cable, with a program that checks the port and then swaps rounds of bytes (images.py): yellow while nobody
+# is there, green in the rounds, blue while the other one holds cross, red if something is wrong. Two computers are two network namespaces.
+# one NAME DISC [OPTION...] < SCRIPT
+one() {
+    local dir=$work/$1 path=$work/discs/$2; shift 2; mkdir -p "$dir"; sed "s#@#$dir/#g" > "$dir/script"
+    env SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME="$dir" PSX_POGUE_DATA="$dir/data" PSX_POGUE_SCRIPT="$dir/script" \
+        timeout -k 5 $((60 * slower)) "$program" launch "$path" --windowed "$@" > "$dir/out" 2> "$dir/err"
+    echo $? > "$dir/status"
+}
+cable() { # COMMANDS here, then with `there` on the other computer
+    unshare --map-current-user --keep-caps -mn bash -c '
+    ip link set lo up
+    unshare -n sleep '$((170 * slower))' & other=$!
+    while [ "$(readlink /proc/$other/ns/net)" = "$(readlink /proc/self/ns/net)" ]; do sleep 0.02; done
+    ip link add here type veth peer name there netns $other; ip addr add 10.9.0.1/${BITS:-24} brd + dev here; ip link set here up
+    nsenter -t $other -n bash -c "ip link set lo up; ip addr add 10.9.0.2/${BITS:-24} brd + dev there; ip link set there up"
+    [ -z "$BITS" ] || { ip route add 10.9.0.2 dev here; nsenter -t $other -n ip route add 10.9.0.1 dev there; }
+    there() { nsenter -t $other -n bash -c "$*"; }
+    '"$1"'; kill $other' 2> /dev/null
+}
+paint() { # what a picture shows
+    local red green blue; read -r red green blue <<< "$(colour "$work/$1.png" 2> /dev/null)"
+    if [ -z "$red" ]; then echo nothing; elif [ "$red" -gt 200 ]; then [ "$green" -gt 200 ] && echo yellow || echo "red, step $(((blue + 8) / 16))"
+    elif [ "$green" -gt 150 ]; then echo green; elif [ "$blue" -gt 200 ]; then echo blue; else echo "$red $green $blue"; fi
+}
+sees() { # with an emulated processor: that they are linked, if they should be
+    local got; if [ "$slower" != 1 ]; then [ "$1 $2" != "${1%/*}/1 green" ] || linked "${1%/*}"; return; fi
+    got=$(paint "$1"); [ "$got" = "$2" ] && ok || bad "$1 is $got, not $2"
+}
+linked() { grep -q "link cable: in" "$work/$1/data/log.txt" && ok || bad "$1: not linked"; }
+ended() { local got; got=$(cat "$work/$1/status" 2> /dev/null); [ "$got" = "$2" ] && ok || bad "$1: exit status $got, not $2"; }
+without() { grep -q "$2" "$work/$1/data/log.txt" && bad "$1: \"$2\" in log.txt" || ok; }
+one_by_one() { [ "$slower" = 1 ] || wait; } # an emulated processor has no time for all of them
+# nor for drawing, as every picture of a linked game is shown: the logs and the ends count there
+[ "$slower" = 1 ] || { export LP_NO_RAST=true; echo "the pictures of linked games aren't looked at"; }
+export PSX_POGUE_SLOWER=$((slower > 12 ? 12 : slower))
+export -f one; export work program slower LAN_TEST_TAILSCALE=/nonexistent
+disc="cable/Cable Test (Europe).cue"; export disc
+{ passed=0 failed=0
+if ! unshare --map-current-user --keep-caps -mn true 2> /dev/null; then echo "no network namespaces here: the link cable isn't tested"
+else
+# one leaves, and another takes its place; no menu holds the game up, and no state is loaded in a match
+export meets='fast on
+3 linked
+200 shot @1.png' stays='fast on
+3 linked
+200 shot @1.png
+210 save 1
+220 load 1
+230 menu
+300 shot @2.png
+310 press circle 2
+400 shot @3.png
+410 alone
+700 shot @4.png
+701 linked
+900 shot @5.png
+910 quit'
+cable 'one stays "$disc" --set renderer=software <<< "$stays" & a=$!
+    there "one leaves \"\$disc\" <<< \"\$meets
+250 hold cross
+350 release cross
+460 quit\"; one follows \"\$disc\" <<< \"\$meets
+400 quit\""; wait $a' &
+one_by_one
+# one crashes; the other one goes on
+cable 'one survives "$disc" <<< "$meets
+201 alone
+500 shot @2.png
+510 quit" & a=$!
+    there "one crashes \"\$disc\" --set renderer=software <<< \"\$meets
+260 crash\""; wait $a' &
+one_by_one
+# nothing is broadcast, and one knows the other's address
+BITS=32 cable 'one named "$disc" --set lan_peers=nowhere.invalid,10.9.0.2 <<< "$meets
+210 quit" & a=$!
+    there "one called \"\$disc\" <<< \"\$meets
+210 quit\""; wait $a' &
+one_by_one
+# 20 ms each way with some loss
+cable 'tc qdisc add dev here root netem delay 20ms 4ms loss 1%; nsenter --keep-caps -t $other -n tc qdisc add dev there root netem delay 20ms 4ms loss 1%
+    one far-1 "$disc" <<< "$meets
+500 shot @2.png
+510 quit" & a=$!
+    there "one far-2 \"\$disc\" --set renderer=software <<< \"\$meets
+500 shot @2.png
+510 quit\""; wait $a' &
+one_by_one
+# three copies on one computer, one of them for nobody, with another game and one that has the cable switched off
+cable 'for n in 1 2 3; do one "three-$n" "$disc" --set renderer=software <<< "fast on
+400 shot @1.png
+1200 shot @2.png
+1210 quit" & p="$p $!"; done
+    one other "cable/Another Test (Europe).cue" <<< "fast on
+800 shot @1.png
+810 quit" & p="$p $!"
+    one off "$disc" --set link_cable=off <<< "fast on
+400 shot @1.png
+410 quit" & p="$p $!"; wait $p' &
+one_by_one
+# what comes from strangers does nothing
+cable 'python3 -I tests/stranger.py $((40 * slower)) > $work/stranger & s=$!
+    for n in 1 2; do one "hostile-$n" "$disc" --set renderer=software <<< "$meets
+700 shot @2.png
+710 quit" & p="$p $!"; done; wait $p; kill $s; wait $s' &
+one_by_one
+# the end is as quick while a console is waited for, and with one there
+cable 'one waiting "$disc" --set renderer=software <<< "fast on
+400 term"' &
+one_by_one
+cable 'for n in 1 2; do one "ends-$n" "$disc" --set renderer=software <<< "$meets
+210 term" & p="$p $!"; done; wait $p' &
+one_by_one
+# through WireGuard alone, which broadcasts nothing; and with another network beside it, which is nearer
+if command -v wg > /dev/null; then
+    tunnels='one=$(wg genkey) two=$(wg genkey)
+    tunnel() { ip link add vpn mtu 1280 type wireguard; wg set vpn listen-port 5000 private-key <(echo $1) peer $(wg pubkey <<< $2) allowed-ips 10.66.0.0/24 endpoint $4:5000; ip addr add $3/24 dev vpn; ip link set vpn up; }
+    export -f tunnel; tunnel $one $two 10.66.0.1 10.9.0.2; there tunnel $two $one 10.66.0.200 10.9.0.1'
+    cable "$tunnels"'; export LAN_TEST_INTERFACES=vpn
+    one vpn-1 "$disc" --set renderer=software <<< "$meets
+210 quit" & a=$!
+    there "one vpn-2 \"\$disc\" --set renderer=software <<< \"\$meets
+210 quit\""; wait $a' &
+one_by_one
+    cable "$tunnels"'; one near-1 "$disc" --set renderer=software --set lan_peers=10.66.0.200 <<< "$meets
+210 quit" & a=$!
+    there "one near-2 \"\$disc\" --set renderer=software --set lan_peers=10.66.0.1 <<< \"\$meets
+210 quit\""; wait $a' &
+one_by_one
+fi
+wait
+for name in stays leaves follows survives named called far-1 far-2 three-1 three-2 three-3 other off hostile-1 hostile-2 waiting ends-1 ends-2; do ended $name 0; done
+ended crashes 139
+if command -v wg > /dev/null; then
+    for name in vpn-1 vpn-2; do ended $name 0; sees $name/1 green; done
+    grep -hq "to 10.66.0" "$work/vpn-1/data/log.txt" && ok || bad "vpn: not through it"
+    for name in near-1 near-2; do
+        ended $name 0; sees $name/1 green
+        grep "link cable: \(to\|now by\) " "$work/$name/data/log.txt" | tail -n 1 | grep -q " 10\.9\.0\." && ok || bad "$name: not by the nearest way"
+    done
+fi
+for name in stays leaves follows survives crashes named called far-1 far-2 hostile-1 hostile-2 ends-1 ends-2; do sees $name/1 green; done
+for name in far-1/2 far-2/2 hostile-1/2 hostile-2/2 stays/3 stays/5; do sees $name green; done
+sees stays/2 blue; sees stays/4 yellow; sees survives/2 yellow; sees other/1 yellow; sees off/1 yellow
+[ "$(grep -c "link cable: in" "$work/stays/data/log.txt")" = 2 ] && ok || bad "stays: not in twice"
+log stays "state 1: not loaded while the link cable is in"
+if [ "$slower" != 1 ]; then [ "$(grep -l "link cable: in" "$work"/three-?/data/log.txt | wc -l)" = 2 ] && ok || bad "three: not two of them linked"
+else [ "$(for n in 1 2 3; do paint three-$n/1; done | sort | tr '\n' ,)" = green,green,yellow, ] && ok || bad "three: $(for n in 1 2 3; do paint three-$n/1; done | tr '\n' ,)"; fi
+read -r sent _ heard _ < "$work/stranger"; [ "$sent" -gt 1000 ] && [ "$heard" -gt 0 ] && ok || bad "strangers: $sent sent, $heard heard"
+without off "link cable"; without other "link cable: in"
+for name in stays leaves survives named far-1 far-2 hostile-1 hostile-2; do without $name "went apart"; done
+for name in starts software; do [ ! -e "$work/$name/data/log.txt" ] || without $name "link cable"; done
+fi
+echo "$passed $failed" > "$work/6.count"; } > "$work/6.log" 2>&1 &
 wait
 
 "$program" settings > "$work/settings.json" && [ "$(json "$work/settings.json" 'all("default" in x for x in d)')" = True ] && ok || bad settings
 "$program" controllers > "$work/controllers.json" && [ "$(json "$work/controllers.json" 'type(d).__name__')" = list ] && ok || bad controllers
 after=$(cd "$work/discs" && find . | sort | xargs -d '\n' stat -c '%n %s %Y' | sha256sum)
 [ "$before" = "$after" ] && ok || bad "something was written beside the discs"
-for n in 1 2 3 4 5; do
+for n in 1 2 3 4 5 6; do
     cat "$work/$n.log"
     read -r p f < "$work/$n.count" || f=1
     passed=$((passed + p)) failed=$((failed + f))

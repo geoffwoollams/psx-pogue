@@ -48,6 +48,8 @@ What goes wrong is told as `{"error": {"code": ..., "message": ...}}` with exit 
 | `memory_cards=game` | `shared`: one card for all games |
 | `second_card=off` | `on`: a card in the second slot |
 | `sixty_hz=off` | `on`: European games at 60 Hz, a fifth faster |
+| `link_cable=on` | `off`: no link cable |
+| `lan_peers=` | other computers to look for with it: addresses or names, with commas between |
 | `show_fps=off` | |
 | `volume=` | 0 to 100; as it was last time without it |
 | `renderer=auto` | `opengl`, `software` |
@@ -59,6 +61,13 @@ What goes wrong is told as `{"error": {"code": ..., "message": ...}}` with exit 
 The menu (save and load state, change disc, volume, screenshot, quit) opens with the Guide button, View+B, or Shift+Esc. F11 or
 Alt+Enter goes in and out of full screen. Keys: arrows for the direction pad, WASD and IJKL for the sticks, Space, C, R
 and F for cross, circle, square and triangle, Q and E for L1 and R1, Z and X for L2 and R2, Enter for start, Tab for select.
+
+### Two consoles
+
+Games for two consoles and a link cable work between two computers: start the same disc on both, with the same version of psx-pogue,
+and choose the game's link mode. They find each other on a local network and over a VPN such as Tailscale; a computer that isn't found
+can be named with `lan_peers`, on one side. A firewall has to let UDP ports 45380 to 45387 through. The menu doesn't pause a linked
+game, and states can't be loaded in one.
 
 ### Files
 

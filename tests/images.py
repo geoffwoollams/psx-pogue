@@ -29,12 +29,164 @@ def program():
         i(addiu, t2, t2, -1), i(bne, t2, 0, -2), 0,
     ]
     code += [i(4, 0, 0, loop - len(code) - 1), 0]
-    body = b"".join(struct.pack("<I", w) for w in code).ljust(2048, b"\0")
+    return executable(code)
+
+
+def executable(code):
+    body = b"".join(struct.pack("<I", w) for w in code)
+    body = body.ljust(-(-len(body) // 2048) * 2048, b"\0")
     head = bytearray(2048)
     head[:8] = b"PS-X EXE"
     struct.pack_into("<IIII", head, 0x10, 0x80010000, 0, 0x80010000, len(body))
     struct.pack_into("<I", head, 0x30, 0x801FFF00)
     return bytes(head) + body
+
+
+class Code:
+    """Just enough of an assembler. Branches and loads get a nop after them"""
+    names = {n: i for i, n in enumerate("zero at v0 v1 a0 a1 a2 a3 t0 t1 t2 t3 t4 t5 t6 t7 s0 s1 s2 s3 s4 s5 s6 s7 t8 t9 k0 k1 gp sp fp ra".split())}
+
+    def __init__(self): self.words, self.labels, self.later, self.unique = [], {}, [], 0
+    def word(self, w): self.words.append(w & 0xFFFFFFFF)
+    def imm(self, op, rs, rt, value): self.word(op << 26 | self.names[rs] << 21 | self.names[rt] << 16 | value & 0xFFFF)
+    def reg(self, funct, rd, rs, rt): self.word(self.names[rs] << 21 | self.names[rt] << 16 | self.names[rd] << 11 | funct)
+    def label(self, name): self.labels[name] = len(self.words)
+    def new(self): self.unique += 1; return f"_{self.unique}"
+    def li(self, r, value):
+        self.imm(15, "zero", r, value >> 16)
+        self.imm(13, r, r, value)
+    def addiu(self, rt, rs, value): self.imm(9, rs, rt, value)
+    def andi(self, rt, rs, value): self.imm(12, rs, rt, value)
+    def sltiu(self, rt, rs, value): self.imm(11, rs, rt, value)
+    def load(self, op, rt, base, offset): self.imm(op, base, rt, offset); self.word(0)
+    def lbu(self, rt, base, offset): self.load(36, rt, base, offset)
+    def lhu(self, rt, base, offset): self.load(37, rt, base, offset)
+    def sb(self, rt, base, offset): self.imm(40, base, rt, offset)
+    def sh(self, rt, base, offset): self.imm(41, base, rt, offset)
+    def sw(self, rt, base, offset): self.imm(43, base, rt, offset)
+    def branch(self, op, rs, rt, to): self.later.append((len(self.words), to)); self.imm(op, rs, rt, 0); self.word(0)
+    def beq(self, rs, rt, to): self.branch(4, rs, rt, to)
+    def bne(self, rs, rt, to): self.branch(5, rs, rt, to)
+    def go(self, to): self.beq("zero", "zero", to)
+    def call(self, to): self.later.append((len(self.words), to)); self.word(0x04110000); self.word(0)  # bal
+    def back(self): self.word(31 << 21 | 8); self.word(0)
+    def done(self):
+        for at, to in self.later: self.words[at] |= self.labels[to] - at - 1 & 0xFFFF
+        return self.words
+
+
+def cable_program():
+    """For two consoles with a link cable. Looks at the serial port alone, waits for the other console, looks at what only
+    two can show, and then swaps rounds of eight bytes for ever: a mark, the round, the buttons held, and a sum.
+    The screen is yellow while it waits, green in the rounds, blue while the other holds cross, and red with some blue, 16
+    for each step, where something was wrong"""
+    c = Code()
+    DATA, STAT, MODE, CTRL, BAUD, I_STAT, TIMER = 0x1050, 0x1054, 0x1058, 0x105A, 0x105E, 0x1070, 0x1120
+    GREEN, YELLOW, BLUE = 0x0000C000, 0x0000FFFF, 0x00FF0000
+    BUFFER = 0x80018000
+    # s0: the registers, s1: the colour, s2: the round, s3: the step, s4: where the buttons are, s5: the other's
+
+    def value(r, address): c.lhu(r, "s0", address)
+    def put(address, number): c.addiu("t0", "zero", number); c.sh("t0", "s0", address)
+    def expect(r, number): c.addiu("t9", "zero", number); c.bne(r, "t9", "wrong")
+    def step(n): c.addiu("s3", "zero", n)
+    def wait(ticks):  # some 2 for each time round
+        again = c.new(); c.li("t8", ticks // 2); c.label(again); c.addiu("t8", "t8", -1); c.bne("t8", "zero", again)
+    def show(colour): c.li("s1", colour); c.call("draw")
+    def send(r):  # once there is room, for as long as the other is there
+        again = c.new(); c.label(again); value("t0", STAT); c.andi("t1", "t0", 0x180); c.addiu("t2", "zero", 0x180)
+        c.bne("t1", "t2", "start"); c.andi("t0", "t0", 1); c.beq("t0", "zero", again); c.sb(r, "s0", DATA)
+    def receive(r):
+        again, there = c.new(), c.new(); c.label(again); value("t0", STAT); c.andi("t1", "t0", 2); c.bne("t1", "zero", there)
+        c.andi("t1", "t0", 0x180); c.addiu("t2", "zero", 0x180); c.bne("t1", "t2", "start"); c.go(again)
+        c.label(there); c.lbu(r, "s0", DATA)
+
+    c.li("s0", 0x1F800000)
+    c.li("s4", BUFFER)
+    c.addiu("a0", "zero", 2); c.word(0x0C)  # interrupts on
+    for call in (0x12, 0x13):  # the BIOS reads the controllers into two buffers
+        c.addiu("a0", "s4", 0); c.addiu("a1", "zero", 0x22); c.addiu("a2", "s4", 0x40); c.addiu("a3", "zero", 0x22)
+        c.addiu("t1", "zero", call); c.word(0x0C000000 | 0xB0 >> 2); c.word(0)
+    for port, words in ((0x1814, (0, 0x03000000, 0x08000009)),):
+        for w in words: c.li("t0", w); c.sw("t0", "s0", port)
+    step(1); put(CTRL, 0x40); value("v0", CTRL); expect("v0", 0)
+    put(MODE, 0x4E); value("v0", MODE); expect("v0", 0x4E)
+    put(BAUD, 0x40); value("v0", BAUD); expect("v0", 0x40)
+    step(2); put(CTRL, 5); value("v0", CTRL); expect("v0", 5)
+    value("v0", STAT); c.andi("v0", "v0", 0x3F); expect("v0", 5)
+    # with nobody there a character stays where it is
+    step(3); put(DATA, 0x11); wait(40000); value("v0", STAT); c.andi("v0", "v0", 5); expect("v0", 0)
+
+    c.label("start")
+    put(CTRL, 0x40); put(MODE, 0x4E); put(BAUD, 0x40)
+    show(YELLOW); wait(300000)
+    put(CTRL, 0x27)
+    c.label("wait")
+    wait(20000); value("t0", STAT); c.andi("t0", "t0", 0x180); c.addiu("t1", "zero", 0x180); c.bne("t0", "t1", "wait")
+    # both are here within a moment. How long a character takes: ten bits of 16 times 0x40 ticks
+    wait(400000)
+    step(4); put(TIMER + 4, 0); c.addiu("t0", "zero", 0x77); c.sb("t0", "s0", DATA); put(TIMER, 0)
+    again = c.new(); c.label(again); value("t0", STAT); c.andi("t0", "t0", 4); c.beq("t0", "zero", again)
+    value("v0", TIMER); c.addiu("v0", "v0", -10000); c.andi("v0", "v0", 0xFFFF); c.sltiu("v0", "v0", 700); expect("v0", 1)
+    wait(400000); receive("v0"); expect("v0", 0x77)
+    # nine into a queue of eight: the last is written over
+    step(5)
+    for n in range(1, 10): c.addiu("a0", "zero", n); send("a0")
+    wait(600000); value("v0", STAT); c.andi("v0", "v0", 0x3A); expect("v0", 0x12)
+    for n in (1, 2, 3, 4, 5, 6, 7, 9): c.lbu("v0", "s0", DATA); expect("v0", n)
+    step(6); value("v0", STAT); c.andi("v0", "v0", 0x1A); expect("v0", 0x10)
+    put(CTRL, 0x37); value("v0", STAT); c.andi("v0", "v0", 0x1A); expect("v0", 0)
+    # an interrupt at the fourth of four, and none before
+    step(7); wait(400000)
+    put(CTRL, 0xA37); put(I_STAT, 0xFEFF)
+    for n in range(3): c.addiu("a0", "zero", n); send("a0")
+    # the other may be ahead by as much as it takes to see each other, so its fourth has to be long after this look
+    wait(200000); value("v0", I_STAT); c.andi("v0", "v0", 0x100); expect("v0", 0)
+    wait(200000); send("a0")
+    wait(400000); value("v0", I_STAT); c.andi("v0", "v0", 0x100); expect("v0", 0x100)
+    value("v0", STAT); c.andi("v0", "v0", 0x200); expect("v0", 0x200)
+    step(8)
+    for n in (0, 1, 2, 2): receive("v0"); expect("v0", n)
+    put(CTRL, 0x37); put(I_STAT, 0xFEFF); value("v0", STAT); c.andi("v0", "v0", 0x23A); expect("v0", 0)
+    wait(400000)
+
+    step(9)
+    c.addiu("s2", "zero", 0); c.addiu("s5", "zero", 0xFF)
+    c.label("round")
+    c.addiu("a0", "zero", 0xA5); send("a0"); c.addiu("s6", "a0", 0)
+    def part(): send("a0"); c.reg(0x21, "s6", "s6", "a0")
+    c.andi("a0", "s2", 0xFF); part()
+    c.lbu("a0", "s4", 3); part()  # select to left, then L2 to square: 0 for what is held
+    c.lbu("a0", "s4", 3); part()
+    c.addiu("a0", "s2", 0x5A); part(); part(); part()
+    c.andi("a0", "s6", 0xFF); send("a0")
+    receive("v0"); expect("v0", 0xA5); c.addiu("s6", "v0", 0)
+    def take(): receive("v0"); c.reg(0x21, "s6", "s6", "v0")
+    take(); c.andi("t9", "s2", 0xFF); c.bne("v0", "t9", "wrong")
+    take(); c.addiu("s5", "v0", 0)
+    for _ in range(4): take()
+    receive("v0"); c.andi("t9", "s6", 0xFF); c.bne("v0", "t9", "wrong")
+    c.addiu("s2", "s2", 1)
+    held = c.new(); drawn = c.new()
+    c.andi("t0", "s5", 0x40); c.beq("t0", "zero", held); show(GREEN); c.go(drawn)
+    c.label(held); show(BLUE); c.label(drawn)
+    wait(100000)
+    c.go("round")
+
+    # red, for as long as the other is there: one that has gone has cut something short
+    c.label("wrong")
+    value("t0", STAT); c.andi("t0", "t0", 0x180); c.addiu("t1", "zero", 0x180); c.sltiu("t2", "s3", 4); c.bne("t2", "zero", "red")
+    c.bne("t0", "t1", "start")
+    c.label("red")
+    c.word(shift_left("t0", "s3", 20)); c.addiu("s1", "t0", 0xFF); c.call("draw"); wait(1000000); c.go("wrong")
+
+    c.label("draw")
+    c.li("t0", 0x02000000); c.reg(0x25, "t0", "t0", "s1"); c.sw("t0", "s0", 0x1810); c.sw("zero", "s0", 0x1810)
+    c.li("t0", 0x00F00140); c.sw("t0", "s0", 0x1810); c.back()
+    return c.done()
+
+
+def shift_left(rd, rt, by): return Code.names[rt] << 16 | Code.names[rd] << 11 | by << 6
 
 
 def both(value): return struct.pack("<I", value) + struct.pack(">I", value)
@@ -101,9 +253,9 @@ def cue(name, track="MODE2/2352"):
     write(name + ".cue", f'FILE "{os.path.basename(name)}.bin" BINARY\n  TRACK 01 {track}\n    INDEX 01 00:00:00\n'.encode())
 
 
-def game(name, serial, boot=None):
+def game(name, serial, boot=None, does=None):
     line = boot or b"BOOT = cdrom:\\" + serial + b";1\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFF00\r\n"
-    return raw(sectors([(b"SYSTEM.CNF", line), (serial, program())]))
+    return raw(sectors([(b"SYSTEM.CNF", line), (serial, does or program())]))
 
 
 def pbp(image):
@@ -143,6 +295,10 @@ cue("set/Two Discs (Europe) (Disc 1)")
 write("set/Two Discs (Europe) (Disc 2).bin", game("", b"SLES_999.03"))
 cue("set/Two Discs (Europe) (Disc 2)")
 write("list/both.m3u", b"../set/Two Discs (Europe) (Disc 1).cue\n../set/Two Discs (Europe) (Disc 2).cue\n")
+write("cable/Cable Test (Europe).bin", game("", b"SLES_999.04", does=executable(cable_program())))
+cue("cable/Cable Test (Europe)")
+write("cable/Another Test (Europe).bin", game("", b"SLES_999.05", does=executable(cable_program())))
+cue("cable/Another Test (Europe)")
 write("odd/ps2.bin", raw(sectors([(b"SYSTEM.CNF", b"BOOT2 = cdrom0:\\SLES_500.01;1\r\nVER = 1.00\r\n"), (b"SLES_500.01", b"\x7fELF")])))
 cue("odd/ps2")
 write("odd/ps2.iso", b"".join(sectors([(b"SYSTEM.CNF", b"BOOT2 = cdrom0:\\SLES_500.01;1\r\n")], folder=444)))

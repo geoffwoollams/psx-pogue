@@ -21,5 +21,7 @@ export QEMU_LD_PREFIX=$root LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=3
 mkdir -p build/no-cards; export PSX_POGUE_PCI=$PWD/build/no-cards
 # qemu writes a crashed program's memory into this folder, and one test crashes it
 ulimit -c 0
+# and it can't lock a program in
+export PSX_POGUE_TWIN_OPEN=1
 program=$PWD/dist/aarch64/psx-pogue
 PSX_POGUE=$program SLOWER=${SLOWER:-100} exec tests/run.sh

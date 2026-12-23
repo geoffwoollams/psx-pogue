@@ -11,7 +11,7 @@ struct Setting
 {
   const char* name;
   const char* fallback;
-  std::vector<const char*> values; // empty: a number from `least` to `most`
+  std::vector<const char*> values; // empty: a number from `least` to `most`, or any text if those are both 0
   int least, most;
   const char* about;
 };
@@ -34,6 +34,8 @@ const Setting SETTINGS[] = {
   {"memory_cards", "game", {"game", "shared"}, 0, 0, "A memory card for each game, or one for all"},
   {"second_card", "off", SWITCH, 0, 0, "A memory card in the second slot too"},
   {"sixty_hz", "off", SWITCH, 0, 0, "European games run at 60 Hz: 20 % faster, as most were slowed down for Europe; a few break"},
+  {"link_cable", "on", SWITCH, 0, 0, "Games for two consoles and a link cable find each other on the local network and over a VPN"},
+  {"lan_peers", "", {}, 0, 0, "Other computers to look for with link_cable that aren't found by themselves: addresses or names, with commas between"},
   {"show_fps", "off", SWITCH, 0, 0, "Frames a second in a corner of the picture"},
   {"volume", "last", {}, 0, 100, "0 to 100; without it, as it was last time"},
   {"renderer", "auto", {"auto", "opengl", "software"}, 0, 0, "auto: the graphics card, or the processor where that can't be used"},
@@ -65,6 +67,10 @@ std::string Set(const std::string& text)
       if (std::none_of(setting->values.begin(), setting->values.end(), [&](const char* v) { return value == v; }))
         return name + " can't be " + value;
     }
+    else if (!setting->most)
+    {
+      if (value.size() > 2000 || std::any_of(value.begin(), value.end(), [](unsigned char c) { return c < ' ' || c > '~'; })) return name + " can't be that";
+    }
     else if (value.empty() || value.size() > 3 || value.find_first_not_of("0123456789") != value.npos ||
              std::atoi(value.c_str()) < setting->least || std::atoi(value.c_str()) > setting->most)
       return name + " can't be " + value;
@@ -82,6 +88,14 @@ const std::string& Get(const std::string& name)
 
 bool On(const std::string& name) { return Get(name) == "on"; }
 
+std::vector<std::string> GivenToCore()
+{
+  std::vector<std::string> all;
+  for (const auto& [name, value] : g_set)
+    if (name.compare(0, 5, "core.") == 0) all.push_back(name + "=" + value);
+  return all;
+}
+
 int PrintSettings()
 {
   Json json;
@@ -89,7 +103,8 @@ int PrintSettings()
   for (const Setting& setting : SETTINGS)
   {
     json.Open('{').Key("name").Text(setting.name).Key("default").Text(setting.fallback);
-    if (setting.values.empty()) json.Key("least").Number(setting.least).Key("most").Number(setting.most);
+    if (setting.values.empty() && !setting.most) json.Key("text").Bool(true);
+    else if (setting.values.empty()) json.Key("least").Number(setting.least).Key("most").Number(setting.most);
     else
     {
       json.Key("values").Open('[');

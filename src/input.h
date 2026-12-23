@@ -12,6 +12,17 @@ namespace pogue {
 bool AddPlayer(const std::string& value);
 int PrintControllers();
 
+// What is held on all of the console's controllers in one frame
+struct Pads
+{
+  static constexpr int PORTS = 8;
+  struct
+  {
+    uint16_t buttons;
+    int16_t axes[4];
+  } port[PORTS];
+};
+
 namespace input {
 
 // How many players there are controllers for: as many as --player names, and at least one
@@ -25,6 +36,10 @@ void Event(const SDL_Event& event);
 void LetGo();
 // The game has it again: the sticks are where they are
 void TakeUp();
+
+Pads Now();
+// The core gets these from now on, not what is held; with null, what is held again
+void Fix(const Pads* pads);
 
 // For the core
 int16_t State(unsigned port, unsigned device, unsigned index, unsigned id);

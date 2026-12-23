@@ -4,6 +4,19 @@
 #include "input.h"
 #include "video.h"
 
+#include "common/byte_stream.h"
+#include "core/bus.h"
+#include "core/cdrom.h"
+#include "core/cpu_core.h"
+#include "core/gpu.h"
+#include "core/pad.h"
+#include "core/save_state_version.h"
+#include "core/settings.h"
+#include "core/sio.h"
+#include "core/system.h"
+
+#include <xxhash.h>
+
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -17,7 +30,7 @@ std::map<std::string, std::string> s_wanted;
 std::string s_folder;
 retro_hw_render_callback s_hw{};
 retro_disk_control_ext_callback s_discs{};
-bool s_can_hardware, s_hardware, s_loaded;
+bool s_can_hardware, s_hardware, s_loaded, s_unseen;
 double s_rate = 60, s_aspect = 4.0 / 3;
 
 void CoreLog(retro_log_level level, const char* format, ...)
@@ -40,7 +53,7 @@ void TakeInfo(const retro_system_av_info& info)
 {
   s_rate = info.timing.fps > 1 ? info.timing.fps : 60;
   s_aspect = info.geometry.aspect_ratio > 0 ? info.geometry.aspect_ratio : 4.0 / 3;
-  video::MakeTarget(int(info.geometry.max_width), int(info.geometry.max_height));
+  if (!s_unseen) video::MakeTarget(int(info.geometry.max_width), int(info.geometry.max_height));
 }
 
 bool Environment(unsigned command, void* data)
@@ -82,6 +95,7 @@ bool Environment(unsigned command, void* data)
       return true;
     case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS: return true;
     case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE:
+      if (s_unseen) return false;
       static_cast<retro_rumble_interface*>(data)->set_rumble_state = input::Rumble;
       return true;
     case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION: *static_cast<unsigned*>(data) = 1; return true;
@@ -101,6 +115,7 @@ bool Load(const Start& start)
   s_folder = start.folder.string();
   s_wanted = start.options;
   s_can_hardware = start.hardware;
+  s_unseen = start.unseen;
   retro_set_environment(Environment);
   retro_set_video_refresh(video::Refresh);
   retro_set_audio_sample([](int16_t left, int16_t right) {
@@ -108,6 +123,12 @@ bool Load(const Start& start)
     audio::Add(both, 1);
   });
   retro_set_audio_sample_batch(audio::Add);
+  if (s_unseen)
+  {
+    retro_set_video_refresh([](const void*, unsigned, unsigned, size_t) {});
+    retro_set_audio_sample([](int16_t, int16_t) {});
+    retro_set_audio_sample_batch([](const int16_t*, size_t frames) { return frames; });
+  }
   retro_set_input_poll([] {});
   retro_set_input_state(input::State);
   retro_init();
@@ -163,8 +184,78 @@ bool LoadState(const std::vector<uint8_t>& state)
 {
   std::vector<uint8_t> whole(state);
   whole.resize(std::max(whole.size(), retro_serialize_size()));
-  return retro_unserialize(whole.data(), whole.size());
+  const bool worked = retro_unserialize(whole.data(), whole.size());
+  // The console at the other end of a cable isn't in it
+  g_sio.Unplug();
+  return worked;
 }
+
+namespace {
+
+// Where the BIOS is in a console's state. It isn't sent to anyone: both have the same
+size_t BiosAt(const std::vector<uint8_t>& state)
+{
+  static size_t at;
+  if (!at)
+    if (const void* found = memmem(state.data(), state.size(), Bus::g_bios, Bus::BIOS_SIZE)) at = size_t(static_cast<const uint8_t*>(found) - state.data());
+  return at;
+}
+
+bool TakeWhole(Copy* copy)
+{
+  copy->data.assign(System::MAX_SAVE_STATE_SIZE, 0);
+  const auto stream = ByteStream_CreateMemoryStream(copy->data.data(), uint32_t(copy->data.size()));
+  SAVE_STATE_HEADER header;
+  if (!System::SaveState(stream.get())) return false;
+  std::memcpy(&header, copy->data.data(), sizeof header);
+  copy->tray_open = !g_cdrom.HasMedia();
+  copy->data.resize(size_t(header.offset_to_data) + header.data_uncompressed_size);
+  copy->data.erase(copy->data.begin(), copy->data.begin() + header.offset_to_data);
+  return true;
+}
+
+} // namespace
+
+bool Take(Copy* copy)
+{
+  if (!TakeWhole(copy)) return false;
+  const size_t bios = BiosAt(copy->data);
+  if (!bios) return false;
+  std::memset(copy->data.data() + bios, 0, Bus::BIOS_SIZE);
+  return true;
+}
+
+uint64_t BiosSum() { return XXH64(Bus::g_bios, Bus::BIOS_SIZE, 0); }
+
+bool Put(const Copy& copy, const std::string& disc, int part)
+{
+  SAVE_STATE_HEADER header{};
+  header.magic = SAVE_STATE_MAGIC;
+  header.version = SAVE_STATE_VERSION;
+  header.offset_to_data = sizeof header;
+  header.data_uncompressed_size = uint32_t(copy.data.size());
+  std::vector<uint8_t> whole(sizeof header + copy.data.size());
+  std::memcpy(whole.data(), &header, sizeof header);
+  std::copy(copy.data.begin(), copy.data.end(), whole.begin() + sizeof header);
+  static size_t bios;
+  if (Copy mine; !bios && TakeWhole(&mine)) bios = BiosAt(mine.data);
+  if (!bios || bios + Bus::BIOS_SIZE > copy.data.size()) return false;
+  std::memcpy(whole.data() + sizeof header + bios, Bus::g_bios, Bus::BIOS_SIZE);
+  const auto stream = ByteStream_CreateReadOnlyMemoryStream(whole.data(), uint32_t(whole.size()));
+  g_pad.SetTakeInput(true);
+  const bool worked = System::LoadState(stream.get(), false, false, copy.tray_open ? "" : disc.c_str(), copy.tray_open ? 0 : uint32_t(part));
+  g_pad.SetTakeInput(false);
+  return worked;
+}
+
+void DrawAsTheOther(bool on)
+{
+  if (g_settings.gpu_use_software_renderer_for_readbacks == on || !g_gpu) return;
+  g_settings.gpu_use_software_renderer_for_readbacks = on;
+  g_gpu->UpdateSettings();
+}
+
+uint64_t Sum() { return XXH64(Bus::g_ram, Bus::RAM_2MB_SIZE, XXH64(&CPU::g_state.regs, sizeof CPU::g_state.regs, 0)); }
 
 bool OpenTray() { return s_discs.set_eject_state && s_discs.set_eject_state(true); }
 
@@ -174,6 +265,13 @@ bool CloseTray(int disc)
 }
 
 int CurrentDisc() { return s_discs.get_image_index ? int(s_discs.get_image_index()) : 0; }
+
+void DiscFile(std::string* path, int* part)
+{
+  if (!g_cdrom.HasMedia()) return;
+  *path = g_cdrom.GetMediaFileName();
+  *part = g_cdrom.GetMedia()->HasSubImages() ? int(g_cdrom.GetMedia()->GetCurrentSubImage()) : 0;
+}
 
 int Discs() { return s_discs.get_num_images ? int(s_discs.get_num_images()) : 0; }
 

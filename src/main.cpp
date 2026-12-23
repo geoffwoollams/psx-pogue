@@ -5,6 +5,7 @@
 #include "graphics.h"
 #include "input.h"
 #include "settings.h"
+#include "twin.h"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -35,6 +36,7 @@ static constexpr char USAGE[] =
   "  psx-pogue version\n";
 
 static int s_log = STDERR_FILENO;
+static std::string s_ahead;
 
 int LogFile() { return s_log; }
 
@@ -43,12 +45,20 @@ void Log(const char* format, ...)
   char line[2048];
   va_list args;
   va_start(args, format);
-  int size = std::vsnprintf(line, sizeof line - 1, format, args);
+  const int ahead = int(s_ahead.copy(line, 64));
+  int size = std::vsnprintf(line + ahead, sizeof line - 1 - size_t(ahead), format, args);
   va_end(args);
+  if (size >= 0) size += ahead;
   if (size < 0) return;
   size = std::min<int>(size, sizeof line - 2);
   if (!size || line[size - 1] != '\n') line[size++] = '\n';
   [[maybe_unused]] const ssize_t wrote = write(s_log, line, size);
+}
+
+void LogTo(int file, const char* ahead)
+{
+  s_log = file;
+  s_ahead = ahead;
 }
 
 void StartLog(bool add)
@@ -247,6 +257,7 @@ static int Usage()
 static int Main(int argc, char** argv)
 {
   if (argc < 2) return Usage();
+  if (argc > 2 && !std::strcmp(argv[1], "twin")) return twin::Run(argc - 2, argv + 2);
   const std::string command = argv[1];
   Launch launch;
   std::vector<std::string> rest;

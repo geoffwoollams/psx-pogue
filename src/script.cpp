@@ -1,5 +1,6 @@
 #include "script.h"
 
+#include "link.h"
 #include "video.h"
 
 #include <SDL3/SDL.h>
@@ -134,6 +135,9 @@ void Run(void (*other)(const std::vector<std::string>& words))
   for (auto it = s_commands.begin(); it != s_commands.end() && it->first <= s_turn; it = s_commands.erase(it))
   {
     const std::vector<std::string>& words = it->second;
+    // The turns stop until there is another console, or none any more
+    if ((words[0] == "linked" && !link::Linked()) || (words[0] == "alone" && link::Linked())) return;
+    if (words[0] == "linked" || words[0] == "alone") continue;
     if (words[0] == "hold" && words.size() > 1) Set(words[1], words.size() > 2 ? std::strtof(words[2].c_str(), nullptr) : 1);
     else if (words[0] == "release" && words.size() > 1) Set(words[1], 0);
     else if (words[0] == "keydown" && words.size() > 1) Key(words[1], true);
