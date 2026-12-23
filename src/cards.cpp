@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <future>
@@ -31,6 +32,9 @@ struct Card
 
 Card s_cards[2];
 fs::path s_folder;
+int s_lock = -1;
+bool s_flushing;
+std::atomic<bool> s_hang;
 
 MemoryCard* InConsole(int slot) { return g_pad.GetMemoryCard(uint32_t(slot)); }
 
@@ -51,7 +55,10 @@ void Write(Card& card, const Data& data)
 {
   Finish(card);
   card.being_written = data;
-  card.writing = std::async(std::launch::async, [&card] { return WriteFile(card.path, card.being_written.data(), card.being_written.size()); });
+  card.writing = std::async(std::launch::async, [&card] {
+    while (s_hang) sleep(1);
+    return WriteFile(card.path, card.being_written.data(), card.being_written.size());
+  });
 }
 
 } // namespace
@@ -60,9 +67,11 @@ bool Lock(const fs::path& folder)
 {
   s_folder = folder;
   // Held until the program ends
-  const int file = open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  return file >= 0 && flock(file, LOCK_EX | LOCK_NB) == 0;
+  s_lock = open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  return s_lock >= 0 && flock(s_lock, LOCK_EX | LOCK_NB) == 0;
 }
+
+int LockFile() { return s_lock; }
 
 bool Open(bool second)
 {
@@ -113,6 +122,7 @@ void Update()
 bool Flush()
 {
   bool good = true;
+  s_flushing = true;
   for (int slot = 0; slot < 2; ++slot)
   {
     Card& card = s_cards[slot];
@@ -123,6 +133,7 @@ bool Flush()
     Write(card, card.seen);
     good = Finish(card) && good;
   }
+  s_flushing = false;
   return good;
 }
 
@@ -149,6 +160,8 @@ void WriteInCrash()
     const Data& data = console->GetData();
     // Nothing new, or no card any more
     if (!std::memcmp(data.data(), card.written.data(), data.size()) || data[0] != 'M' || data[1] != 'C') continue;
+    // In the middle of the game's saving: the file stays as it was before, which is whole
+    if ((card.quiet < QUIET && !s_flushing) || std::memcmp(data.data(), card.seen.data(), data.size())) continue;
     const int file = open(card.draft.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (file < 0) continue;
     size_t at = 0;
@@ -162,5 +175,12 @@ void WriteInCrash()
     close(file);
   }
 }
+
+void Change()
+{
+  InConsole(0)->GetData()[MemoryCardImage::DATA_SIZE - 1] ^= 0xFF;
+}
+
+void Hang() { s_hang = true; }
 
 } // namespace pogue::cards

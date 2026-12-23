@@ -1,0 +1,217 @@
+Moves PGXP values as whole vectors: written in small parts and read back as large ones, they stalled the processor.
+
+diff --git a/src/core/pgxp.cpp b/src/core/pgxp.cpp
+index 1c1eb1f..fa9cfef 100644
+--- a/src/core/pgxp.cpp
++++ b/src/core/pgxp.cpp
+@@ -120,10 +120,40 @@ ALWAYS_INLINE_RELEASE void MakeValid(PGXP_value* pV, uint32_t psxV)
+   }
+ }
+ 
++// The first 16 bytes (x, y, z, flags) are always read and written as one. Writing only the flags and then copying the whole
++// value makes the processor wait until the small write has reached the cache (a failed store-to-load forward), which was
++// half to two thirds of the time of these functions.
++typedef uint32_t PGXP_vec __attribute__((vector_size(16), aligned(4), may_alias));
++
++ALWAYS_INLINE_RELEASE PGXP_vec LoadVec(const PGXP_value* pV)
++{
++  return *reinterpret_cast<const PGXP_vec*>(pV);
++}
++
++ALWAYS_INLINE_RELEASE void StoreVec(PGXP_value* pV, PGXP_vec v)
++{
++  *reinterpret_cast<PGXP_vec*>(pV) = v;
++}
++
++ALWAYS_INLINE_RELEASE PGXP_vec ValidateVec(PGXP_value* pV, uint32_t psxV)
++{
++  alignas(16) static const uint32_t masks[2][4] = {{ALL, ALL, ALL, INV_VALID_ALL}, {ALL, ALL, ALL, ALL}};
++  const PGXP_vec v = LoadVec(pV) & *reinterpret_cast<const PGXP_vec*>(masks[pV->value == psxV]);
++  StoreVec(pV, v);
++  return v;
++}
++
+ ALWAYS_INLINE_RELEASE void Validate(PGXP_value* pV, uint32_t psxV)
+ {
+   // assume pV is not NULL
+-  pV->flags &= (pV->value == psxV) ? ALL : INV_VALID_ALL;
++  ValidateVec(pV, psxV);
++}
++
++// Validate(src, psxV); *dest = *src; dest->value = value
++ALWAYS_INLINE_RELEASE void ValidateAndCopy(PGXP_value* dest, PGXP_value* src, uint32_t psxV, uint32_t value)
++{
++  StoreVec(dest, ValidateVec(src, psxV));
++  dest->value = value;
+ }
+ 
+ ALWAYS_INLINE_RELEASE void MaskValidate(PGXP_value* pV, uint32_t psxV, uint32_t mask, uint32_t validMask)
+@@ -180,8 +210,8 @@ ALWAYS_INLINE_RELEASE void ValidateAndCopyMem(PGXP_value* dest, uint32_t addr, u
+   PGXP_value* pMem = GetPtr(addr);
+   if (pMem != NULL)
+   {
+-    Validate(pMem, value);
+-    *dest = *pMem;
++    const uint32_t mem_value = pMem->value;
++    ValidateAndCopy(dest, pMem, value, mem_value);
+     return;
+   }
+ 
+@@ -211,20 +241,28 @@ ALWAYS_INLINE_RELEASE static void ValidateAndCopyMem16(PGXP_value* dest, uint32_
+     }
+ 
+     // validate and copy whole value
+-    MaskValidate(pMem, val.d, mask.d, validMask);
+-    *dest = *pMem;
++    PGXP_vec v = LoadVec(pMem);
++    uint32_t flags = v[3] & (((pMem->value & mask.d) == (val.d & mask.d)) ? ALL : (ALL ^ validMask));
++    v[3] = flags;
++    StoreVec(pMem, v);
+ 
+     // if high word then shift
++    uint32_t x_bits = v[0];
+     if ((addr % 4) == 2)
+     {
+-      dest->x = dest->y;
+-      dest->compFlags[0] = dest->compFlags[1];
++      x_bits = v[1];
++      flags = (flags & ~0xFFu) | ((flags >> 8) & 0xFFu);
+     }
+ 
+     // truncate value
+-    dest->y = (dest->x < 0) ? -1.f * sign : 0.f; // 0.f;
++    float x, y;
++    uint32_t y_bits;
++    std::memcpy(&x, &x_bits, sizeof(x));
++    y = (x < 0) ? -1.f * sign : 0.f; // 0.f;
++    std::memcpy(&y_bits, &y, sizeof(y));
++    flags = (flags & ~0xFF00u) | VALID_1; // iCB: High word is valid, just 0
++    StoreVec(dest, PGXP_vec{x_bits, y_bits, v[2], flags});
+     dest->value = value;
+-    dest->compFlags[1] = VALID; // iCB: High word is valid, just 0
+     return;
+   }
+ 
+@@ -251,25 +289,31 @@ ALWAYS_INLINE_RELEASE static void WriteMem16(const PGXP_value* src, uint32_t add
+      * identical to the little-endian w.l / w.h union writes on all supported
+      * targets and endianness-independent besides. */
+     const uint16_t half = static_cast<uint16_t>(src->value);
++    const PGXP_vec sv = LoadVec(src);
++    PGXP_vec dv = LoadVec(dest);
++    const uint32_t sflags = sv[3];
++    uint32_t dflags = dv[3];
+     if ((addr % 4) == 2)
+     {
+-      dest->y = src->x;
+-      dest->compFlags[1] = src->compFlags[0];
++      dv[1] = sv[0];
++      dflags = (dflags & ~0xFF00u) | ((sflags & 0xFFu) << 8);
+       dest->value = (dest->value & UINT32_C(0x0000FFFF)) | (static_cast<uint32_t>(half) << 16);
+     }
+     else
+     {
+-      dest->x = src->x;
+-      dest->compFlags[0] = src->compFlags[0];
++      dv[0] = sv[0];
++      dflags = (dflags & ~0xFFu) | (sflags & 0xFFu);
+       dest->value = (dest->value & UINT32_C(0xFFFF0000)) | static_cast<uint32_t>(half);
+     }
+ 
+     // overwrite z/w if valid
+-    if (src->compFlags[2] == VALID)
++    if (((sflags >> 16) & 0xFFu) == VALID)
+     {
+-      dest->z = src->z;
+-      dest->compFlags[2] = src->compFlags[2];
++      dv[2] = sv[2];
++      dflags = (dflags & ~0xFF0000u) | VALID_2;
+     }
++    dv[3] = dflags;
++    StoreVec(dest, dv);
+ 
+     // dest->valid = dest->valid && src->valid;
+   }
+@@ -366,11 +410,12 @@ void GTE_PushSXYZ2f(float x, float y, float z, uint32_t v)
+   SXY0 = SXY1;
+   SXY1 = SXY2;
+ 
+-  SXY2.x = x;
+-  SXY2.y = y;
+-  SXY2.z = z;
++  uint32_t bits[3];
++  std::memcpy(&bits[0], &x, sizeof(x));
++  std::memcpy(&bits[1], &y, sizeof(y));
++  std::memcpy(&bits[2], &z, sizeof(z));
++  StoreVec(&SXY2, PGXP_vec{bits[0], bits[1], bits[2], VALID_ALL});
+   SXY2.value = v;
+-  SXY2.flags = VALID_ALL;
+ 
+   if (g_settings.gpu_pgxp_vertex_cache)
+     PGXP_CacheVertex(static_cast<int16_t>(static_cast<uint16_t>(v)), static_cast<int16_t>(static_cast<uint16_t>(v >> 16)), SXY2);
+@@ -441,9 +486,7 @@ static void PGXP_MTC2_int(PGXP_value value, uint32_t reg)
+ void CPU_MFC2(uint32_t instr, uint32_t rtVal, uint32_t rdVal)
+ {
+   // CPU[Rt] = GTE_D[Rd]
+-  Validate(&GTE_data_reg[rd(instr)], rdVal);
+-  CPU_reg[rt(instr)] = GTE_data_reg[rd(instr)];
+-  CPU_reg[rt(instr)].value = rtVal;
++  ValidateAndCopy(&CPU_reg[rt(instr)], &GTE_data_reg[rd(instr)], rdVal, rtVal);
+ }
+ 
+ void CPU_MTC2(uint32_t instr, uint32_t rdVal, uint32_t rtVal)
+@@ -457,17 +500,13 @@ void CPU_MTC2(uint32_t instr, uint32_t rdVal, uint32_t rtVal)
+ void CPU_CFC2(uint32_t instr, uint32_t rtVal, uint32_t rdVal)
+ {
+   // CPU[Rt] = GTE_C[Rd]
+-  Validate(&GTE_ctrl_reg[rd(instr)], rdVal);
+-  CPU_reg[rt(instr)] = GTE_ctrl_reg[rd(instr)];
+-  CPU_reg[rt(instr)].value = rtVal;
++  ValidateAndCopy(&CPU_reg[rt(instr)], &GTE_ctrl_reg[rd(instr)], rdVal, rtVal);
+ }
+ 
+ void CPU_CTC2(uint32_t instr, uint32_t rdVal, uint32_t rtVal)
+ {
+   // GTE_C[Rd] = CPU[Rt]
+-  Validate(&CPU_reg[rt(instr)], rtVal);
+-  GTE_ctrl_reg[rd(instr)] = CPU_reg[rt(instr)];
+-  GTE_ctrl_reg[rd(instr)].value = rdVal;
++  ValidateAndCopy(&GTE_ctrl_reg[rd(instr)], &CPU_reg[rt(instr)], rtVal, rdVal);
+ }
+ 
+ ////////////////////////////////////
+@@ -484,8 +523,11 @@ void CPU_LWC2(uint32_t instr, uint32_t rtVal, uint32_t addr)
+ void CPU_SWC2(uint32_t instr, uint32_t rtVal, uint32_t addr)
+ {
+   //  Mem[addr] = GTE_D[Rt]
+-  Validate(&GTE_data_reg[rt(instr)], rtVal);
+-  WriteMem(&GTE_data_reg[rt(instr)], addr);
++  PGXP_value* val = &GTE_data_reg[rt(instr)];
++  if (PGXP_value* pMem = GetPtr(addr))
++    ValidateAndCopy(pMem, val, rtVal, val->value);
++  else
++    Validate(val, rtVal);
+ }
+ 
+ ALWAYS_INLINE_RELEASE void PGXP_CacheVertex(int16_t sx, int16_t sy, const PGXP_value& vertex)
+@@ -617,15 +659,17 @@ void CPU_SW(uint32_t instr, uint32_t rtVal, uint32_t addr)
+ {
+   // Mem[Rs + Im] = Rt
+   PGXP_value* val = &CPU_reg[rt(instr)];
+-  Validate(val, rtVal);
+-  WriteMem(val, addr);
++  if (PGXP_value* pMem = GetPtr(addr))
++    ValidateAndCopy(pMem, val, rtVal, val->value);
++  else
++    Validate(val, rtVal);
+ }
+ 
+ void CPU_MOVE(uint32_t rd_and_rs, uint32_t rsVal)
+ {
+   const uint32_t Rs = (rd_and_rs & 0xFFu);
+-  Validate(&CPU_reg[Rs], rsVal);
+-  CPU_reg[(rd_and_rs >> 8)] = CPU_reg[Rs];
++  const uint32_t value = CPU_reg[Rs].value;
++  ValidateAndCopy(&CPU_reg[(rd_and_rs >> 8)], &CPU_reg[Rs], rsVal, value);
+ }
+ 
+ void CPU_ADDI(uint32_t instr, uint32_t rsVal)

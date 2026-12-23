@@ -10,6 +10,7 @@
 #include "settings.h"
 #include "states.h"
 #include "video.h"
+#include "watch.h"
 
 #include <pogue_overlay_gl.h>
 #include <pogue_overlay_sdl3.h>
@@ -21,6 +22,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <ctime>
+#include <map>
 
 namespace pogue {
 
@@ -31,7 +33,8 @@ constexpr uint64_t MOUSE_IDLE = 3000; // milliseconds
 constexpr int TRAY_OPEN = 60;         // frames: games look for a tray that was open for a while
 constexpr uint32_t DISC_ITEM = 1;
 
-volatile std::sig_atomic_t s_told_to_end;
+std::string s_hang; // for tests: where the main thread gets stuck, as by a mistake in the core or a driver
+int s_hang_seconds; // 0: for ever
 
 struct Runner
 {
@@ -41,6 +44,7 @@ struct Runner
   std::string name; // for screenshots
   Game game;
   bool running = true, paused = false;
+  bool menu = true; // there is one
   bool fast = false; // as fast as it goes, without sound: for tests
   int next_disc = -1, tray = 0; // the disc to put in, once the tray has been open that many frames
   int scale = 1;
@@ -60,7 +64,7 @@ Runner r;
 
 void Crashed(int number)
 {
-  if (!s_told_to_end) graphics::TryAnother("its driver crashed");
+  if (!watch::Ending()) graphics::TryAnother("its driver crashed");
   cards::WriteInCrash();
   static const char log[] = "error crashed: the game's program stopped by mistake\n";
   static const char json[] = "{\"error\": {\"code\": \"crashed\", \"message\": \"the emulator stopped by mistake\"}}\n";
@@ -73,10 +77,10 @@ void Crashed(int number)
 void HandleSignals()
 {
   struct sigaction end{};
-  end.sa_handler = [](int) { s_told_to_end = 1; };
+  end.sa_handler = [](int) { watch::End(); };
   for (const int number : {SIGTERM, SIGINT, SIGHUP}) sigaction(number, &end, nullptr);
   struct sigaction late{};
-  late.sa_handler = [](int) { graphics::TryAnother("its driver doesn't answer"); };
+  late.sa_handler = [](int) { if (!watch::Ending()) graphics::TryAnother("its driver doesn't answer"); };
   sigaction(SIGALRM, &late, nullptr);
   static uint8_t stack[1 << 16];
   const stack_t alternate{stack, 0, sizeof stack};
@@ -382,6 +386,57 @@ void MeasurePace()
   }
 }
 
+void HangHere(const char* place)
+{
+  if (s_hang != place) return;
+  s_hang.clear();
+  Log("hang: %s", place);
+  const uint64_t until = SDL_GetTicks() + uint64_t(s_hang_seconds) * 1000;
+  while (SDL_GetTicks() < until || !s_hang_seconds) {}
+}
+
+// For tests: what the player does while the main thread is stuck, and so can't run the script
+void DoLater(const std::string& what, double seconds)
+{
+  static std::string action;
+  action = what;
+  SDL_AddTimer(Uint32(seconds * 1000), [](void*, SDL_TimerID, Uint32) -> Uint32 {
+    SDL_Event event{};
+    const SDL_WindowID window = SDL_GetWindowID(video::Window());
+    if (action == "close")
+    {
+      event.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+      event.window.windowID = window;
+      SDL_PushEvent(&event);
+    }
+    else if (action == "button")
+    {
+      int width, height;
+      SDL_GetWindowSize(video::Window(), &width, &height);
+      for (const bool down : {true, false})
+      {
+        event.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+        event.button.windowID = window;
+        event.button.button = SDL_BUTTON_LEFT;
+        event.button.down = down;
+        event.button.x = float(width - 10), event.button.y = 10;
+        SDL_PushEvent(&event);
+      }
+    }
+    else if (action == "keys")
+      for (const SDL_Scancode code : {SDL_SCANCODE_LSHIFT, SDL_SCANCODE_ESCAPE})
+      {
+        event.type = SDL_EVENT_KEY_DOWN;
+        event.key.windowID = window;
+        event.key.scancode = code;
+        event.key.mod = SDL_KMOD_LSHIFT;
+        event.key.down = true;
+        SDL_PushEvent(&event);
+      }
+    return 0;
+  }, nullptr);
+}
+
 void DoScript(const std::vector<std::string>& words)
 {
   const std::string &what = words[0], &value = words.size() > 1 ? words[1] : what;
@@ -400,6 +455,14 @@ void DoScript(const std::vector<std::string>& words)
   else if (what == "menu") pogue_overlay_open(r.overlay);
   else if (what == "crash") *static_cast<volatile int*>(nullptr) = 0;
   else if (what == "term") raise(SIGTERM);
+  else if (what == "hang")
+  {
+    if (value == "sound") audio::Hang(), Log("hang: sound");
+    else if (value == "disk") cards::Hang(), Log("hang: disk");
+    else s_hang = value, s_hang_seconds = words.size() > 2 ? std::atoi(words[2].c_str()) : 0;
+  }
+  else if (what == "later" && words.size() > 2) DoLater(words[2], std::atof(value.c_str()));
+  else if (what == "card") cards::Change();
   else if (what == "report")
   {
     const audio::Report sound = audio::Measure();
@@ -410,9 +473,50 @@ void DoScript(const std::vector<std::string>& words)
   else Log("error script: %s?", what.c_str());
 }
 
+// The main thread is stuck, and a second one looks at what the player does. All of it is dealt with as ever if the main
+// thread comes back, so this only looks for the wish to end
+bool WantsOut(uint64_t stuck)
+{
+  constexpr uint64_t FROZEN = 10'000; // no disk or driver takes that long, so the menu won't open any more
+  constexpr uint64_t FOR_MENU = 2'500;
+  constexpr float BAR = 32, BUTTON = 46; // the title bar's, before its scale
+  static SDL_Event events[256];
+  if (SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED)) return true;
+  int count = SDL_PeepEvents(events, int(std::size(events)), SDL_PEEKEVENT, SDL_EVENT_MOUSE_BUTTON_UP, SDL_EVENT_MOUSE_BUTTON_UP);
+  int width, height;
+  SDL_GetWindowSizeInPixels(video::Window(), &width, &height);
+  const float density = SDL_GetWindowPixelDensity(video::Window()), bar = float(pogue_overlay_bar_height(r.overlay));
+  for (int i = 0; i < count; ++i)
+  {
+    const SDL_MouseButtonEvent& button = events[i].button;
+    const float x = button.x * density, y = button.y * density;
+    if (button.button == SDL_BUTTON_LEFT && x >= float(width) - bar * BUTTON / BAR &&
+        pogue_overlay_spot(r.overlay, x, y) == POGUE_OVERLAY_SPOT_BUTTON)
+      return true;
+  }
+  if (!r.menu || stuck < FROZEN) return false;
+  // What opens the menu, where quitting is
+  const uint64_t now = SDL_GetTicksNS();
+  const auto waited = [now](uint64_t at) { return now >= at + FOR_MENU * 1'000'000; };
+  count = SDL_PeepEvents(events, int(std::size(events)), SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN);
+  for (int i = 0; i < count; ++i)
+    if (events[i].key.scancode == SDL_SCANCODE_ESCAPE && events[i].key.mod & SDL_KMOD_SHIFT && waited(events[i].key.timestamp)) return true;
+  count = SDL_PeepEvents(events, int(std::size(events)), SDL_PEEKEVENT, SDL_EVENT_GAMEPAD_BUTTON_DOWN, SDL_EVENT_GAMEPAD_BUTTON_UP);
+  std::map<SDL_JoystickID, unsigned> held;
+  for (int i = 0; i < count; ++i)
+  {
+    const SDL_GamepadButtonEvent& button = events[i].gbutton;
+    const unsigned bit = button.button == SDL_GAMEPAD_BUTTON_BACK ? 1 : button.button == SDL_GAMEPAD_BUTTON_EAST ? 2 : 0;
+    unsigned& now_held = held[button.which];
+    now_held = button.down ? now_held | bit : now_held & ~bit;
+    if (now_held == 3 && waited(button.timestamp)) return true;
+  }
+  return false;
+}
+
 void Loop()
 {
-  while (r.running && !s_told_to_end)
+  while (r.running && !watch::Ending())
   {
     script::Run(DoScript);
     if (!r.running) break;
@@ -431,12 +535,20 @@ void Loop()
       SDL_HideCursor(), r.mouse_hidden = true;
     if (!r.paused)
     {
-      core::RunFrame();
+      {
+        const watch::Away away;
+        HangHere("frame");
+        core::RunFrame();
+      }
       UpdateTray();
       cards::Update();
     }
     Draw();
-    video::Show();
+    {
+      const watch::Away away;
+      HangHere("picture");
+      video::Show();
+    }
     graphics::Works();
     if (r.paused)
     {
@@ -454,6 +566,7 @@ void MakeOverlay(const Launch& launch)
   pogue_overlay_settings_init(&settings);
   if (!launch.title.empty() || !settings.title) settings.title = r.name.c_str();
   else r.name = settings.title;
+  r.menu = settings.menu;
   settings.log = [](void*, const char* line) { Log("menu: %s", line); };
   r.overlay = pogue_overlay_new(&settings);
   if (settings.icon)
@@ -466,6 +579,8 @@ void MakeOverlay(const Launch& launch)
 
 int End(int status)
 {
+  watch::End(status);
+  HangHere("end");
   input::Close();
   audio::Close();
   if (r.gl) pogue_overlay_gl_free(r.gl);
@@ -508,6 +623,7 @@ int Play(const Launch& launch)
   }
   r.name = !launch.title.empty() ? launch.title : r.game.discs[0].name;
 
+  watch::Start();
   HandleSignals();
   graphics::Choose();
   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
@@ -561,9 +677,10 @@ int Play(const Launch& launch)
   r.mouse_at = SDL_GetTicks();
   Log("started in %d ms", int(SDL_GetTicks() - started));
 
+  watch::Look(WantsOut);
   Loop();
-
-  Log(s_told_to_end ? "told to end" : "ended");
+  Log(watch::Ending() ? "told to end" : "ended");
+  watch::End();
   const bool saved = cards::Flush();
   core::Unload();
   if (!saved) return Fail("card-not-saved", "a memory card can't be written to " + cards_folder.string()), End(1);

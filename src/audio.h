@@ -19,5 +19,7 @@ struct Report
   int ran_out;                     // how often there was nothing left
 };
 Report Measure();
+// For tests: a sound driver that no longer comes back
+void Hang();
 
 } // namespace pogue::audio

@@ -109,4 +109,10 @@ Report Measure()
   return report;
 }
 
+void Hang()
+{
+  if (!s_stream) return;
+  SDL_SetAudioStreamGetCallback(s_stream, [](void*, SDL_AudioStream*, int, int) { for (;;) SDL_Delay(1000); }, nullptr);
+}
+
 } // namespace pogue::audio

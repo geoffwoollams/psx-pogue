@@ -1,0 +1,127 @@
+A branch whose delay slot can't be read no longer ends a recompiled block: the recompiler read past the block's
+instructions, took whatever was there for code, and hung looking for a free register. Such a block is interpreted, which
+raises the console's bus error. A block that needs more registers than there are is interpreted too, and so are jumps
+that are in each other's delay slots without end.
+
+diff --git a/src/core/cpu_code_cache.cpp b/src/core/cpu_code_cache.cpp
+index d42c8db..2ec2bcb 100644
+--- a/src/core/cpu_code_cache.cpp
++++ b/src/core/cpu_code_cache.cpp
+@@ -596,7 +596,17 @@ bool CompileBlock(CodeBlock* block, bool allow_flush)
+   {
+     CodeBlockInstruction cbi = {};
+     if (!SafeReadInstruction(pc, &cbi.instruction.bits) || !IsInvalidInstruction(cbi.instruction))
++    {
++      /* A branch whose delay slot can't be read (a jump out of the console's memory in the delay slot of another,
++       * say) can't be the end of a block: the recompiler takes the instruction after it, which isn't there. The
++       * interpreter raises the bus error. */
++      if (is_branch_delay_slot)
++      {
++        Log_WarningPrintf("Unreadable branch delay slot at %08X, skipping block", pc);
++        return false;
++      }
+       break;
++    }
+ 
+     cbi.pc = pc;
+     cbi.is_branch_delay_slot = is_branch_delay_slot;
+@@ -645,6 +655,13 @@ bool CompileBlock(CodeBlock* block, bool allow_flush)
+     // instruction is decoded now
+     block->instructions.push_back(cbi);
+ 
++    // a jump in its own delay slot has no end
++    if (cbi.is_branch_instruction && block->instructions.size() > MAX_BLOCK_INSTRUCTIONS)
++    {
++      Log_WarningPrintf("Endless branch delay slots at %08X, skipping block", cbi.pc);
++      return false;
++    }
++
+     // if we're in a branch delay slot, the block is now done
+     // except if this is a branch in a branch delay slot, then we grab the one after that, and so on...
+     if (is_branch_delay_slot && !cbi.is_branch_instruction)
+diff --git a/src/core/cpu_core.cpp b/src/core/cpu_core.cpp
+index 137494f..8f07c06 100644
+--- a/src/core/cpu_core.cpp
++++ b/src/core/cpu_core.cpp
+@@ -1596,6 +1596,7 @@ void InterpretUncachedBlock()
+   // At this point, pc contains the last address executed (in the previous block). The instruction has not been fetched
+   // yet. pc shouldn't be updated until the fetch occurs, that way the exception occurs in the delay slot.
+   bool in_branch_delay_slot = false;
++  uint32_t branches_in_delay_slots = 0;
+   for (;;)
+   {
+     g_state.pending_ticks++;
+@@ -1633,6 +1634,14 @@ void InterpretUncachedBlock()
+       break;
+     }
+ 
++    // Branches in each other's delay slots can go on for ever, and the rest of the console has to run too.
++    if (branch && in_branch_delay_slot && ++branches_in_delay_slots >= 1024)
++    {
++      g_state.regs.pc = g_state.regs.npc;
++      g_state.next_instruction_is_branch_delay_slot = false;
++      break;
++    }
++
+     in_branch_delay_slot = branch;
+   }
+ }
+diff --git a/src/core/cpu_recompiler_code_generator.cpp b/src/core/cpu_recompiler_code_generator.cpp
+index 0cfd546..f60c519 100644
+--- a/src/core/cpu_recompiler_code_generator.cpp
++++ b/src/core/cpu_recompiler_code_generator.cpp
+@@ -34,7 +34,7 @@ bool CodeGenerator::CompileBlock(CodeBlock* block, CodeBlock::HostCodePointer* o
+   m_current_instruction = m_block_start;
+   while (m_current_instruction != m_block_end)
+   {
+-    if (!CompileInstruction(*m_current_instruction))
++    if (!CompileInstruction(*m_current_instruction) || m_register_cache.IsOutOfRegisters())
+     {
+       m_current_instruction = nullptr;
+       m_block_end = nullptr;
+diff --git a/src/core/cpu_recompiler_register_cache.cpp b/src/core/cpu_recompiler_register_cache.cpp
+index dbd9d72..b1afa1e 100644
+--- a/src/core/cpu_recompiler_register_cache.cpp
++++ b/src/core/cpu_recompiler_register_cache.cpp
+@@ -156,9 +156,16 @@ HostReg RegisterCache::AllocateHostReg(HostRegState state /* = HostRegState::InU
+   }
+ 
+   // evict one of the cached guest registers
+-  EvictOneGuestRegister();
++  if (m_state.guest_reg_order_count > 0)
++  {
++    EvictOneGuestRegister();
++    return AllocateHostReg(state);
++  }
+ 
+-  return AllocateHostReg(state);
++  // Everything is held by the instruction itself. What is generated from here on is wrong, and thrown away: the code
++  // generator gives up on the block, and it is interpreted.
++  m_out_of_registers = true;
++  return m_host_register_allocation_order[0];
+ }
+ 
+ bool RegisterCache::AllocateHostReg(HostReg reg, HostRegState state /*= HostRegState::InUse*/)
+diff --git a/src/core/cpu_recompiler_register_cache.h b/src/core/cpu_recompiler_register_cache.h
+index ba406e9..179873c 100644
+--- a/src/core/cpu_recompiler_register_cache.h
++++ b/src/core/cpu_recompiler_register_cache.h
+@@ -227,6 +227,9 @@ public:
+   /// time ago will be evicted.
+   HostReg AllocateHostReg(HostRegState state = HostRegState::InUse);
+ 
++  /// True once a register was wanted while none was free or could be evicted. The code generated since is wrong.
++  bool IsOutOfRegisters() const { return m_out_of_registers; }
++
+   /// Allocates a specific host register. If this register is not free, returns false.
+   bool AllocateHostReg(HostReg reg, HostRegState state = HostRegState::InUse);
+ 
+@@ -321,6 +324,8 @@ private:
+ 
+   HostReg m_cpu_ptr_host_register = {};
+ 
++  bool m_out_of_registers = false;
++
+   struct RegAllocState
+   {
+     std::array<HostRegState, HostReg_Count> host_reg_state{};

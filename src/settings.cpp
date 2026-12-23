@@ -138,6 +138,7 @@ std::map<std::string, std::string> CoreOptions(int picture_height, bool hardware
     {"BIOS_PathNTSCJ", "bios.bin"},
     {"BIOS_PathNTSCU", "bios.bin"},
     {"BIOS_PathPAL", "bios.bin"},
+    {"GPU_ShaderPrecompile", "Enabled"}, // else each is compiled when a game first draws with it, which holds it up
   };
   const std::string& filter = Get("texture_filter");
   core["GPU_TextureFilter"] = filter == "bilinear" ? "Bilinear" : filter == "jinc2" ? "JINC2" : filter == "xbr" ? "xBR" : "Nearest";

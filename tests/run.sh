@@ -204,13 +204,61 @@ play broken "$game" 0 <<< "fast on
 [ -f "$work/broken/data/cards/SLES-99901/card1.mcd.damaged" ] && ok || bad "a broken card is kept"
 read -r red _ blue <<< "$(colour "$work/broken/1.png")"; [ "$red" -gt 240 ] && [ "$blue" -lt 60 ] && ok || bad "the game goes on after a broken state"
 echo "$passed $failed" > "$work/3.count"; } > "$work/3.log" 2>&1 &
+
+# The main thread gets stuck, and the game is told to end: it has to be gone in MOST milliseconds, counted from the signal, or
+# from the "hang" in the log where the script does what the player does.
+# stuck NAME MOST term|script [OPTION...] < SCRIPT
+stuck() {
+    local name=$1 most=$2 how=$3 dir=$work/$1; shift 3
+    mkdir -p "$dir"; cat > "$dir/script"
+    env LP_NO_RAST=true SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME="$dir" PSX_POGUE_DATA="$dir/data" \
+        PSX_POGUE_SCRIPT="$dir/script" "$program" launch "$game" --windowed "$@" > "$dir/out" 2> "$dir/err" &
+    local pid=$! start took got
+    for ((i = 0; i < 600 * slower; i++)); do grep -qs "^hang" "$dir/data/log.txt" && break; sleep 0.05; done
+    if [ "$how" = term ]; then sleep 0.5; start=${EPOCHREALTIME/./}; kill -TERM $pid; else start=${EPOCHREALTIME/./}; fi
+    while kill -0 $pid 2> /dev/null; do [ $(((${EPOCHREALTIME/./} - start) / 1000)) -lt $((30000 * slower)) ] || kill -9 $pid; sleep 0.02; done
+    wait $pid; got=$?; took=$(((${EPOCHREALTIME/./} - start) / 1000))
+    echo "$name: gone after $took ms" >> "$work/times"
+    [ $got = 0 ] && [ $took -lt $((most * slower)) ] && ok || bad "$name: exit status $got after $took ms"
+}
+unwritten() { [ ! -e "$work/$1/data/cards/SLES-99901/card1.mcd" ] && ok || bad "$1: a card in the middle of saving was written"; }
+written() { [ "$(tail -c 1 "$work/$1/data/cards/SLES-99901/card1.mcd" 2> /dev/null | od -An -tx1)" = " 00" ] && ok || bad "$1: the card isn't written"; }
+{ passed=0 failed=0
+stuck healthy 1500 term <<< "50 card
+150 hang picture 1"; written healthy
+stuck frame 3000 term <<< "50 card
+150 hang frame"; written frame; log frame "ended by force"
+stuck saving 3000 term <<< "50 card
+55 hang frame"; unwritten saving
+stuck picture 3000 term <<< "50 hang picture"
+stuck sound 3000 term <<< "50 hang sound"
+stuck ending 3000 script <<< "50 hang end
+51 quit"
+# the disk doesn't answer the thread that writes the card
+stuck disk 3500 term <<< "40 hang disk
+50 card"; written disk
+stuck close 4500 script <<< "50 later 1 close
+50 hang frame"
+stuck button 4500 script <<< "50 later 1 button
+50 hang frame"
+stuck driver 4500 script <<< "50 later 1 button
+50 hang picture"
+# this opens the menu if the game is only held up, so it ends one that is frozen for ten seconds
+stuck keys 13500 script <<< "50 later 1 keys
+50 hang frame"
+LP_NO_RAST=true play heldup "$game" 0 <<< "50 later 1 keys
+50 hang frame 5
+80 window @menu.png
+90 quit"
+grep -q "force\|told" "$work/heldup/data/log.txt" && bad "a game that was held up is ended" || ok
+echo "$passed $failed" > "$work/5.count"; } > "$work/5.log" 2>&1 &
 wait
 
 "$program" settings > "$work/settings.json" && [ "$(json "$work/settings.json" 'all("default" in x for x in d)')" = True ] && ok || bad settings
 "$program" controllers > "$work/controllers.json" && [ "$(json "$work/controllers.json" 'type(d).__name__')" = list ] && ok || bad controllers
 after=$(cd "$work/discs" && find . | sort | xargs -d '\n' stat -c '%n %s %Y' | sha256sum)
 [ "$before" = "$after" ] && ok || bad "something was written beside the discs"
-for n in 1 2 3 4; do
+for n in 1 2 3 4 5; do
     cat "$work/$n.log"
     read -r p f < "$work/$n.count" || f=1
     passed=$((passed + p)) failed=$((failed + f))

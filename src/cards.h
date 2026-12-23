@@ -18,4 +18,11 @@ void Restore();
 // All that is safe in a signal handler
 void WriteInCrash();
 
+// What keeps the folder this program's
+int LockFile();
+
+// For tests: a byte of the first card is another, as when a game saves; and a disk that no longer answers
+void Change();
+void Hang();
+
 } // namespace pogue::cards
