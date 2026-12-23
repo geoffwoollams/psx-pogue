@@ -1,0 +1,15 @@
+diff --git a/openbios/patches/patches.c b/openbios/patches/patches.c
+index a8ccb3e4..241edfe4 100644
+--- a/openbios/patches/patches.c
++++ b/openbios/patches/patches.c
+@@ -33,7 +33,9 @@ SOFTWARE.
+ #include "openbios/patches/hash.h"
+ #include "openbios/sio0/pad.h"
+ 
+-int g_patch_permissive = 0;
++// An emulator for playing: a game that changes the kernel in a way not known here
++// is likelier to work if it goes on than if it is stopped, which is a black screen.
++int g_patch_permissive = 1;
+ 
+ struct patch {
+     uint32_t hash;

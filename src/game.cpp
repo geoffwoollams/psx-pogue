@@ -1,0 +1,573 @@
+#include "game.h"
+
+#include "audio.h"
+#include "cards.h"
+#include "core.h"
+#include "discs.h"
+#include "graphics.h"
+#include "input.h"
+#include "script.h"
+#include "settings.h"
+#include "states.h"
+#include "video.h"
+
+#include <pogue_overlay_gl.h>
+#include <pogue_overlay_sdl3.h>
+
+#include <unistd.h>
+
+#include <algorithm>
+#include <cmath>
+#include <csignal>
+#include <cstdlib>
+#include <ctime>
+
+namespace pogue {
+
+namespace {
+
+constexpr uint64_t SECOND = 1'000'000'000;
+constexpr uint64_t MOUSE_IDLE = 3000; // milliseconds
+constexpr int TRAY_OPEN = 60;         // frames: games look for a tray that was open for a while
+constexpr uint32_t DISC_ITEM = 1;
+
+volatile std::sig_atomic_t s_told_to_end;
+
+struct Runner
+{
+  PogueOverlay* overlay = nullptr;
+  PogueOverlaySDL3* helper = nullptr;
+  PogueOverlayGL* gl = nullptr;
+  std::string name; // for screenshots
+  Game game;
+  bool running = true, paused = false;
+  bool fast = false; // as fast as it goes, without sound: for tests
+  int next_disc = -1, tray = 0; // the disc to put in, once the tray has been open that many frames
+  int scale = 1;
+  uint64_t mouse_at = 0;
+  bool mouse_hidden = false;
+
+  // How the game keeps to the console's own speed
+  uint64_t due = 0;
+  bool vsync = false, vsync_failed = false;
+  uint64_t measured_at = 0;
+  int measured = 0;
+  double fps = 0;
+  bool longest_reset = true;
+  uint64_t longest = 0;
+};
+Runner r;
+
+void Crashed(int number)
+{
+  if (!s_told_to_end) graphics::TryAnother("its driver crashed");
+  cards::WriteInCrash();
+  static const char log[] = "error crashed: the game's program stopped by mistake\n";
+  static const char json[] = "{\"error\": {\"code\": \"crashed\", \"message\": \"the emulator stopped by mistake\"}}\n";
+  [[maybe_unused]] ssize_t wrote = write(LogFile(), log, sizeof log - 1);
+  wrote = write(STDOUT_FILENO, json, sizeof json - 1);
+  std::signal(number, SIG_DFL);
+  raise(number);
+}
+
+void HandleSignals()
+{
+  struct sigaction end{};
+  end.sa_handler = [](int) { s_told_to_end = 1; };
+  for (const int number : {SIGTERM, SIGINT, SIGHUP}) sigaction(number, &end, nullptr);
+  struct sigaction late{};
+  late.sa_handler = [](int) { graphics::TryAnother("its driver doesn't answer"); };
+  sigaction(SIGALRM, &late, nullptr);
+  static uint8_t stack[1 << 16];
+  const stack_t alternate{stack, 0, sizeof stack};
+  sigaltstack(&alternate, nullptr);
+  // The core puts one of its own before that for SIGSEGV, and passes on what isn't its
+  struct sigaction crash{};
+  crash.sa_handler = Crashed;
+  crash.sa_flags = SA_ONSTACK | SA_NODEFER;
+  for (const int number : {SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL}) sigaction(number, &crash, nullptr);
+}
+
+std::string FullPath(const std::string& path)
+{
+  std::error_code error;
+  return fs::absolute(path, error).lexically_normal().string();
+}
+
+// The set to play, and which of its discs is first
+bool ChooseDiscs(const Launch& launch, int* first, Problem* problem)
+{
+  const std::string wanted = FullPath(launch.path);
+  std::vector<Game> games = FindGames(launch.path, problem);
+  if (games.empty()) return false;
+  if (games.size() > 1)
+  {
+    *problem = {"several-games", "there are several games in " + wanted + ": info gives the path of each"};
+    return false;
+  }
+  r.game = games[0];
+  if (!launch.discs.empty())
+  {
+    const Disc one = games[0].discs[0];
+    r.game.discs.clear();
+    for (const std::string& path : launch.discs)
+    {
+      const std::vector<Game> found = FindGames(path, problem);
+      if (found.empty()) return false;
+      const std::string full = FullPath(path);
+      const auto& discs = found[0].discs;
+      const auto it = std::find_if(discs.begin(), discs.end(), [&](const Disc& disc) { return disc.path == full; });
+      r.game.discs.push_back(it == discs.end() ? discs[0] : *it);
+    }
+    const auto& discs = r.game.discs;
+    // Not one of the discs named, so it comes before them
+    if (std::none_of(discs.begin(), discs.end(), [&](const Disc& disc) { return disc.path == one.path || disc.path == wanted; }))
+      r.game.discs.insert(r.game.discs.begin(), one);
+  }
+  *first = 0;
+  for (size_t i = 0; i < r.game.discs.size(); ++i)
+    if (r.game.discs[i].path == wanted) *first = int(i);
+  return true;
+}
+
+// The core takes a set as a playlist
+bool WritePlaylist(const fs::path& path)
+{
+  std::string text;
+  for (const Disc& disc : r.game.discs)
+  {
+    if (disc.path.string().find_first_of("\r\n") != std::string::npos) return false;
+    text += disc.path.string() + "\n";
+  }
+  return WriteFile(path, text.data(), text.size());
+}
+
+// The only BIOS in the core's folder is the one given. It is linked to, not copied
+bool PlaceBios(const std::string& given, const fs::path& folder)
+{
+  std::error_code error;
+  const fs::path place = folder / "bios.bin";
+  fs::remove(place, error);
+  if (given.empty()) return true;
+  const auto image = ReadFile(given, 512 * 1024);
+  if (!image || image->size() != 512 * 1024) return false;
+  fs::create_symlink(FullPath(given), place, error);
+  return !error;
+}
+
+int StoredVolume()
+{
+  const std::string& chosen = Get("volume");
+  if (chosen != "last") return std::atoi(chosen.c_str());
+  const auto text = ReadFile(DataFolder() / "volume", 8);
+  return text && !text->empty() ? std::clamp(std::atoi(std::string(text->begin(), text->end()).c_str()), 0, 100) : 100;
+}
+
+void SetVolume(int percent)
+{
+  audio::SetVolume(percent);
+  if (Get("volume") != "last") return;
+  const std::string text = std::to_string(percent);
+  WriteFile(DataFolder() / "volume", text.data(), text.size());
+}
+
+std::string OverlayText(const char* english, int number)
+{
+  char text[256];
+  pogue_overlay_text(r.overlay, english, number, text, sizeof text);
+  return text;
+}
+
+void ShowDiscs()
+{
+  const int count = core::Discs();
+  if (count < 2) return;
+  std::vector<std::string> names;
+  std::vector<const char*> choices;
+  for (int i = 0; i < count; ++i)
+  {
+    const int number = count == int(r.game.discs.size()) ? r.game.discs[size_t(i)].number : 0;
+    names.push_back(OverlayText("Disc {number}", number ? number : i + 1));
+  }
+  for (const std::string& each : names) choices.push_back(each.c_str());
+  const std::string text = OverlayText("Change Disc", 0);
+  PogueOverlayItem item{};
+  item.id = DISC_ITEM;
+  item.text = text.c_str();
+  item.choices = choices.data();
+  item.choice_count = int32_t(choices.size());
+  item.chosen = r.next_disc >= 0 ? r.next_disc : core::CurrentDisc();
+  pogue_overlay_set_item(r.overlay, &item);
+}
+
+void ChangeDisc(int disc)
+{
+  if (disc < 0 || disc >= core::Discs() || (r.next_disc < 0 && disc == core::CurrentDisc())) return;
+  Log("disc: %d of %d", disc + 1, core::Discs());
+  if (r.next_disc < 0 && !core::OpenTray()) return;
+  r.next_disc = disc;
+  r.tray = TRAY_OPEN;
+  ShowDiscs();
+}
+
+void UpdateTray()
+{
+  if (r.next_disc < 0 || --r.tray > 0) return;
+  if (!core::CloseTray(r.next_disc)) Log("error the disc %d can't be read", r.next_disc + 1);
+  r.next_disc = -1;
+  ShowDiscs();
+}
+
+void ShowSlot(int slot) { pogue_overlay_set_slot(r.overlay, slot, states::Time(slot)); }
+
+bool SaveState(int slot)
+{
+  const uint64_t start = SDL_GetTicks();
+  const bool worked = states::Save(slot);
+  Log("state %d: %s in %d ms", slot + 1, worked ? "saved" : "error not saved", int(SDL_GetTicks() - start));
+  ShowSlot(slot);
+  return worked;
+}
+
+bool LoadState(int slot)
+{
+  const uint64_t start = SDL_GetTicks();
+  const bool worked = states::Load(slot);
+  Log("state %d: %s in %d ms", slot + 1, worked ? "loaded" : "error not loaded", int(SDL_GetTicks() - start));
+  if (worked) r.next_disc = -1;
+  ShowDiscs();
+  return worked;
+}
+
+video::Rect PictureArea()
+{
+  video::Rect area{};
+  pogue_overlay_picture_rect(r.overlay, &area.x, &area.y, &area.width, &area.height);
+  return area;
+}
+
+bool Screenshot()
+{
+  const char* folder = SDL_GetUserFolder(SDL_FOLDER_SCREENSHOTS);
+  if (!folder) folder = SDL_GetUserFolder(SDL_FOLDER_PICTURES);
+  const fs::path in = folder ? fs::path(folder) : DataFolder() / "screenshots";
+  std::error_code error;
+  fs::create_directories(in, error);
+  char time[32];
+  const std::time_t now = std::time(nullptr);
+  std::strftime(time, sizeof time, " %Y-%m-%d %H-%M-%S", std::localtime(&now));
+  std::string name = r.name.substr(0, 200);
+  while (!ValidUtf8(name)) name.pop_back();
+  for (char& c : name)
+    if (c == '/' || uint8_t(c) < ' ') c = '_';
+  if (name.empty() || name[0] == '.') name = "PlayStation" + name;
+  fs::path path = in / (name + time + ".png");
+  for (int i = 2; fs::exists(path, error); ++i) path = in / (name + time + " " + std::to_string(i) + ".png");
+  return video::SaveScreenshot(PictureArea(), core::Aspect(), r.scale, path);
+}
+
+void DoActions()
+{
+  PogueOverlayAction action;
+  while (pogue_overlay_sdl3_next_action(r.helper, &action))
+  {
+    switch (action.type)
+    {
+      case POGUE_OVERLAY_MENU_OPENED:
+        input::LetGo();
+        cards::Flush();
+        break;
+      case POGUE_OVERLAY_MENU_CLOSED: input::TakeUp(); break;
+      case POGUE_OVERLAY_SET_PAUSED:
+        r.paused = action.a;
+        audio::SetPaused(r.paused);
+        break;
+      case POGUE_OVERLAY_SAVE_STATE: pogue_overlay_state_result(r.overlay, SaveState(action.a)); break;
+      case POGUE_OVERLAY_LOAD_STATE: pogue_overlay_state_result(r.overlay, LoadState(action.a)); break;
+      case POGUE_OVERLAY_SET_VOLUME: SetVolume(action.a); break;
+      case POGUE_OVERLAY_SCREENSHOT: pogue_overlay_screenshot_result(r.overlay, Screenshot()); break;
+      case POGUE_OVERLAY_HOST_ITEM:
+        if (uint32_t(action.a) != DISC_ITEM) break;
+        ChangeDisc(action.b);
+        pogue_overlay_close(r.overlay);
+        break;
+      case POGUE_OVERLAY_QUIT: r.running = false; break;
+      default: break;
+    }
+  }
+}
+
+void DoEvent(const SDL_Event& event)
+{
+  if (event.type == SDL_EVENT_MOUSE_MOTION)
+  {
+    r.mouse_at = SDL_GetTicks();
+    if (r.mouse_hidden) SDL_ShowCursor(), r.mouse_hidden = false;
+  }
+  // Another display can have another rate
+  if (event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || event.type == SDL_EVENT_WINDOW_FOCUS_GAINED ||
+      event.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || event.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN)
+    r.vsync_failed = false, r.due = 0, r.measured_at = 0;
+  if (event.type == SDL_EVENT_KEY_DOWN && (event.key.scancode == SDL_SCANCODE_F11 ||
+                                           (event.key.scancode == SDL_SCANCODE_RETURN && event.key.mod & SDL_KMOD_ALT)))
+  {
+    if (!event.key.repeat) SDL_SetWindowFullscreen(video::Window(), !(SDL_GetWindowFlags(video::Window()) & SDL_WINDOW_FULLSCREEN));
+    return;
+  }
+  // Controllers come and go whether or not the menu is open
+  if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) input::Event(event);
+  if (pogue_overlay_sdl3_event(r.helper, &event)) return;
+  if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) r.running = false;
+  if (event.type != SDL_EVENT_GAMEPAD_ADDED && event.type != SDL_EVENT_GAMEPAD_REMOVED) input::Event(event);
+}
+
+void Draw()
+{
+  int width, height;
+  SDL_GetWindowSizeInPixels(video::Window(), &width, &height);
+  const video::Rect area = PictureArea();
+  video::Draw(area, core::Aspect(), r.scale);
+  if (On("show_fps")) video::DrawNumber(area, int(std::lround(r.fps)));
+  pogue_overlay_gl_draw(r.gl, r.overlay, width, height);
+}
+
+// The display's own rhythm is the smoothest, where it is the console's too
+void ChooseVsync()
+{
+  static const bool x11 = std::string_view(SDL_GetCurrentVideoDriver()) == "x11";
+  const double display = video::DisplayRate(), times = std::round(display / core::Rate());
+  const bool same = times >= 1 && std::abs(display / times / core::Rate() - 1) < 0.007;
+  r.vsync = same && !r.vsync_failed && !r.fast;
+  // Else the clock decides. X11 without a compositor would show parts of two pictures, and there a hidden window doesn't
+  // wait, as it can on Wayland, which never shows parts
+  video::SetVsync(r.vsync ? int(times) : x11 && !r.fast);
+  Log("pace: %.3f frames a second, the display %.3f, %s", core::Rate(), display, r.vsync ? "with the display" : "by the clock");
+}
+
+void Pace()
+{
+  const uint64_t period = uint64_t(double(SECOND) / core::Rate()), now = SDL_GetTicksNS();
+  if (!r.due)
+  {
+    ChooseVsync();
+    r.due = now;
+  }
+  r.due += period;
+  if (r.fast) return;
+  // Held up for long: go on from here rather than hurry after it
+  if (now > r.due + 4 * period) r.due = now;
+  if (r.vsync) return;
+  if (now < r.due) SDL_DelayPrecise(r.due - now);
+}
+
+void MeasurePace()
+{
+  const uint64_t now = SDL_GetTicksNS();
+  static uint64_t last;
+  if (!r.longest_reset) r.longest = std::max(r.longest, now - last);
+  r.longest_reset = false;
+  last = now;
+  if (!r.measured_at) r.measured_at = now, r.measured = 0;
+  else if (++r.measured, now - r.measured_at >= SECOND)
+  {
+    r.fps = double(r.measured) * SECOND / double(now - r.measured_at);
+    // The display doesn't keep the rate it said, or a hidden window is held back
+    if (r.vsync && std::abs(r.fps / core::Rate() - 1) > 0.02)
+    {
+      Log("warning pace: %.2f frames a second with the display", r.fps);
+      r.vsync_failed = true;
+      r.due = 0;
+    }
+    r.measured_at = now, r.measured = 0;
+  }
+}
+
+void DoScript(const std::vector<std::string>& words)
+{
+  const std::string &what = words[0], &value = words.size() > 1 ? words[1] : what;
+  const int number = std::atoi(value.c_str());
+  if (what == "quit") r.running = false;
+  else if (what == "shot") video::SaveScreenshot(PictureArea(), core::Aspect(), r.scale, value);
+  else if (what == "window")
+  {
+    Draw();
+    video::SaveWindow(value);
+  }
+  else if (what == "save") SaveState(number - 1);
+  else if (what == "load") LoadState(number - 1);
+  else if (what == "disc") ChangeDisc(number - 1);
+  else if (what == "fast") r.fast = value == "on", r.due = 0;
+  else if (what == "menu") pogue_overlay_open(r.overlay);
+  else if (what == "crash") *static_cast<volatile int*>(nullptr) = 0;
+  else if (what == "term") raise(SIGTERM);
+  else if (what == "report")
+  {
+    const audio::Report sound = audio::Measure();
+    Log("report: %.2f frames a second, longest %.1f ms; sound waiting %.1f/%.1f/%.1f ms, ran out %d times", r.fps, double(r.longest) / 1e6,
+        sound.lowest, sound.average, sound.highest, sound.ran_out);
+    r.longest = 0;
+  }
+  else Log("error script: %s?", what.c_str());
+}
+
+void Loop()
+{
+  while (r.running && !s_told_to_end)
+  {
+    script::Run(DoScript);
+    if (!r.running) break;
+    SDL_Event event;
+    if (r.paused && !r.fast)
+    {
+      // Nothing moves but the menu
+      const int32_t change = pogue_overlay_next_change(r.overlay);
+      if (SDL_WaitEventTimeout(&event, script::Active() ? 15 : change < 0 ? 100 : std::clamp(change, 8, 100))) DoEvent(event);
+    }
+    while (SDL_PollEvent(&event)) DoEvent(event);
+    pogue_overlay_sdl3_update(r.helper);
+    DoActions();
+    if (!r.running) break;
+    if (!r.mouse_hidden && !pogue_overlay_has_input(r.overlay) && SDL_GetTicks() - r.mouse_at > MOUSE_IDLE)
+      SDL_HideCursor(), r.mouse_hidden = true;
+    if (!r.paused)
+    {
+      core::RunFrame();
+      UpdateTray();
+      cards::Update();
+    }
+    Draw();
+    video::Show();
+    graphics::Works();
+    if (r.paused)
+    {
+      r.due = 0, r.measured_at = 0, r.longest_reset = true;
+      continue;
+    }
+    MeasurePace();
+    Pace();
+  }
+}
+
+void MakeOverlay(const Launch& launch)
+{
+  PogueOverlaySettings settings;
+  pogue_overlay_settings_init(&settings);
+  if (!launch.title.empty() || !settings.title) settings.title = r.name.c_str();
+  else r.name = settings.title;
+  settings.log = [](void*, const char* line) { Log("menu: %s", line); };
+  r.overlay = pogue_overlay_new(&settings);
+  if (settings.icon)
+    if (SDL_Surface* icon = SDL_LoadPNG(settings.icon))
+    {
+      SDL_SetWindowIcon(video::Window(), icon);
+      SDL_DestroySurface(icon);
+    }
+}
+
+int End(int status)
+{
+  input::Close();
+  audio::Close();
+  if (r.gl) pogue_overlay_gl_free(r.gl);
+  if (r.helper) pogue_overlay_sdl3_detach(r.helper);
+  if (r.overlay) pogue_overlay_free(r.overlay);
+  video::Close();
+  SDL_Quit();
+  return status;
+}
+
+} // namespace
+
+int Play(const Launch& launch)
+{
+  const uint64_t started = SDL_GetTicks();
+  std::error_code error;
+  const fs::path data = DataFolder();
+  Problem problem;
+  int first = 0;
+  if (!ChooseDiscs(launch, &first, &problem)) return Fail(problem.code.c_str(), problem.message);
+  if (!script::Read()) return Fail("bad-script", "PSX_POGUE_SCRIPT can't be read");
+  const std::string id = r.game.discs[0].set;
+  const fs::path core_folder = data / "core", states_folder = data / "states" / id,
+                 cards_folder = data / "cards" / (Get("memory_cards") == "shared" ? "shared" : id);
+  for (const fs::path& folder : {core_folder, states_folder, cards_folder}) fs::create_directories(folder, error);
+  if (error || access(core_folder.c_str(), W_OK) || access(states_folder.c_str(), W_OK) || access(cards_folder.c_str(), W_OK))
+    return Fail("data-folder", "can't write to " + data.string());
+  if (!cards::Lock(cards_folder)) return Fail("already-running", "the game is running already");
+  StartLog(graphics::AnotherTry());
+  Log("psx-pogue %s", PSX_POGUE_VERSION);
+  if (!PlaceBios(launch.bios, core_folder)) return Fail("bad-bios", "not a PlayStation BIOS: " + launch.bios);
+
+  core::Start start;
+  start.game = r.game.discs[size_t(first)].path;
+  if (r.game.discs.size() > 1)
+  {
+    start.game = states_folder / "discs.m3u";
+    start.disc = first;
+    if (!WritePlaylist(start.game)) return Fail("data-folder", "can't write to " + data.string());
+  }
+  r.name = !launch.title.empty() ? launch.title : r.game.discs[0].name;
+
+  HandleSignals();
+  graphics::Choose();
+  SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+  SDL_SetAppMetadata(r.name.c_str(), nullptr, "pogue");
+  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) return Fail("no-window", std::string("no window can be shown: ") + SDL_GetError());
+  MakeOverlay(launch);
+  const bool wide = On("widescreen");
+  if (!video::Open(r.name, launch.windowed, wide, pogue_overlay_sdl3_window_flags(r.overlay)))
+  {
+    const std::string reason = SDL_GetError();
+    graphics::TryAnother(reason.c_str());
+    return Fail("no-window", "no window with OpenGL 3.3 can be shown: " + reason), End(1);
+  }
+  r.helper = pogue_overlay_sdl3_attach(r.overlay, video::Window());
+  r.gl = pogue_overlay_gl_new(reinterpret_cast<PogueOverlayGLFunction (*)(const char*)>(SDL_GL_GetProcAddress));
+  video::Show();
+  graphics::Opened();
+  const std::string& renderer = Get("renderer");
+  if (renderer != "software" && !video::Accelerated()) graphics::TryAnother("the processor draws in its place");
+
+  script::Start();
+  start.hardware = renderer == "opengl" || (renderer == "auto" && video::Accelerated());
+  start.folder = core_folder;
+  start.digital = Get("controller") == "digital";
+  start.players = input::Players();
+  input::Open(start.digital);
+  const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(video::Window()));
+  const int lines = mode ? int(float(mode->h) * mode->pixel_density) : 1080;
+  start.options = CoreOptions(lines, start.hardware);
+  // A multitap holds four, and the fifth is in the other port
+  if (start.players > 2) start.options.emplace("ControllerPorts_MultitapMode", start.players > 5 ? "BothPorts" : "Port1Only");
+  if (!core::Load(start) || !cards::Open(On("second_card")))
+  {
+    graphics::TryAnother("the game doesn't start with it");
+    Fail("core-failed", "the game can't be started: log.txt says why");
+    core::Unload();
+    return End(1);
+  }
+  r.scale = core::Hardware() ? ResolutionScale(lines, true) : 1;
+  Log("game: %s, %s, %d disc(s), %s, %d times the resolution", id.c_str(), r.game.discs[0].name.c_str(), int(r.game.discs.size()),
+      core::Hardware() ? "OpenGL" : "software", r.scale);
+  audio::Open();
+  const int volume = StoredVolume();
+  audio::SetVolume(volume);
+  states::Open(states_folder);
+  pogue_overlay_set_state_slots(r.overlay, states::SLOTS);
+  for (int slot = 0; slot < states::SLOTS; ++slot) ShowSlot(slot);
+  pogue_overlay_set_volume(r.overlay, volume);
+  pogue_overlay_set_screenshot(r.overlay, true);
+  ShowDiscs();
+  r.mouse_at = SDL_GetTicks();
+  Log("started in %d ms", int(SDL_GetTicks() - started));
+
+  Loop();
+
+  Log(s_told_to_end ? "told to end" : "ended");
+  const bool saved = cards::Flush();
+  core::Unload();
+  if (!saved) return Fail("card-not-saved", "a memory card can't be written to " + cards_folder.string()), End(1);
+  return End(0);
+}
+
+} // namespace pogue

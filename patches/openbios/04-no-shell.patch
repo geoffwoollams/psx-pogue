@@ -1,0 +1,13 @@
+The start-up screen isn't used (BOOT_MODE=fast), and upstream.txt leaves it out.
+diff --git a/openbios/Makefile b/openbios/Makefile
+index 47823f3..d168a8f 100644
+--- a/openbios/Makefile
++++ b/openbios/Makefile
+@@ -76,7 +76,6 @@ patches/send_pad_1.c \
+ patches/send_pad_2.c \
+ patches/sio0_hook_1.c \
+ \
+-../$(OPENBIOS_SHELL)/shell_data.o \
+ \
+ 
+ # Ensure all files are always cleaned up.

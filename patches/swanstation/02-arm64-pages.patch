@@ -1,0 +1,24 @@
+ARM64 computers have memory pages of 4, 16 or 64 KB. mprotect needs the recompiler's buffer to start at one, and its guards to be whole ones.
+
+--- a/src/core/cpu_code_cache.cpp
++++ b/src/core/cpu_code_cache.cpp
+@@ -40,7 +40,7 @@
+ #define CODE_WRITE_FAULT_THRESHOLD_FOR_SLOWMEM 10
+ 
+ #ifdef USE_STATIC_CODE_BUFFER
+-static constexpr uint32_t RECOMPILER_GUARD_SIZE = 4096;
++static constexpr uint32_t RECOMPILER_GUARD_SIZE = Recompiler::CODE_STORAGE_ALIGNMENT;
+ alignas(Recompiler::CODE_STORAGE_ALIGNMENT) static uint8_t
+   s_code_storage[RECOMPILER_CODE_CACHE_SIZE + RECOMPILER_FAR_CODE_CACHE_SIZE];
+ #endif
+--- a/src/core/cpu_recompiler_types.h
++++ b/src/core/cpu_recompiler_types.h
+@@ -116,7 +116,7 @@
+ constexpr uint32_t MAX_FAR_HOST_BYTES_PER_INSTRUCTION = 128;
+ 
+ // Alignment of code stoarge.
+-constexpr uint32_t CODE_STORAGE_ALIGNMENT = 4096;
++constexpr uint32_t CODE_STORAGE_ALIGNMENT = 65536; // the largest page an ARM64 Linux has
+ 
+ #else
+ 

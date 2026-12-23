@@ -1,0 +1,41 @@
+diff --git a/openbios/kernel/alloc.c b/openbios/kernel/alloc.c
+index 00d258bd..f721cef7 100644
+--- a/openbios/kernel/alloc.c
++++ b/openbios/kernel/alloc.c
+@@ -70,9 +70,23 @@ static empty_block *kern_heap_head = NULL;
+ 
+ static empty_block marker = {.next = NULL, .size = 0};
+ 
++// The retail BIOS only takes note of the user heap in InitHeap, and writes to
++// it at the first malloc. Ballistic (SLES-02701) gives it memory it has its own
++// data in, and never allocates any.
++static void *user_heap_base = NULL;
++static size_t user_heap_size = 0;
++
++static __attribute__((section(".ramtext"))) void user_heap_start() {
++    user_heap_head = (empty_block *)ALIGN_TO(user_heap_base);
++    user_heap_head->next = &marker;
++    user_heap_head->size = ALIGN_TO(user_heap_size - sizeof(empty_block));
++    user_heap_base = NULL;
++}
++
+ enum heap { HEAP_USER, HEAP_KERNEL };
+ 
+ static __attribute__((section(".ramtext"))) void *multi_malloc(size_t size_, const enum heap heap) {
++    if ((heap == HEAP_USER) && user_heap_base) user_heap_start();
+     empty_block *curr = heap == HEAP_USER ? user_heap_head : kern_heap_head;
+     empty_block *prev = NULL;
+     empty_block *best_fit = NULL;
+@@ -348,9 +362,9 @@ __attribute__((section(".ramtext"))) void *user_realloc(void *ptr, size_t size)
+     return multi_realloc(ptr, size, HEAP_USER);
+ }
+ __attribute__((section(".ramtext"))) void user_initheap(void *base, size_t size) {
+-    user_heap_head = (empty_block *)ALIGN_TO(base);
+-    user_heap_head->next = &marker;
+-    user_heap_head->size = ALIGN_TO(size - sizeof(empty_block));
++    user_heap_head = NULL;
++    user_heap_base = base;
++    user_heap_size = size;
+ }
+ 
+ __attribute__((section(".ramtext"))) void *kern_malloc(size_t size) { return multi_malloc(size, HEAP_KERNEL); }

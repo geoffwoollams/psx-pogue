@@ -1,0 +1,14 @@
+Saved states are compressed with it too (src/states.cpp).
+diff --git a/dep/libchdr/deps/miniz-3.1.1/miniz.h b/dep/libchdr/deps/miniz-3.1.1/miniz.h
+index 3c2e580..08b83cd 100644
+--- a/dep/libchdr/deps/miniz-3.1.1/miniz.h
++++ b/dep/libchdr/deps/miniz-3.1.1/miniz.h
+@@ -139,7 +139,7 @@
+ #define MINIZ_NO_TIME
+ 
+ /* Define MINIZ_NO_DEFLATE_APIS to disable all compression API's. */
+-#define MINIZ_NO_DEFLATE_APIS
++// #define MINIZ_NO_DEFLATE_APIS
+ 
+ /* Define MINIZ_NO_INFLATE_APIS to disable all decompression API's. */
+ /*#define MINIZ_NO_INFLATE_APIS */

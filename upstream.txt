@@ -1,0 +1,63 @@
+# Whose source is in upstream/, which is built from as it is, with patches/ over copies of swanstation's and openbios's: a
+# name, where from, and the commit. Under each is what was left out of it, in .gitignore's way of writing: what isn't
+# built. .git* is left out of all of them, as those files would steer this repository's git.
+# scripts/update-source.sh writes the folder from this file, and the commits here.
+swanstation https://github.com/libretro/swanstation.git c79458aa0b1ec2b19705e4d1f2a9971db9b2590e
+    # OpenBIOS already built. Here it is built from the source below
+    /dep/openbios/openbios.bin
+    /dep/openbios/openbios.bin.h
+    # not built: Windows's graphics, 32-bit ARM, tests
+    /src/common/d3d_common/
+    /src/common/d3d11/
+    /src/common/d3d12/
+    /src/core/gpu_hw_d3d1*
+    /data/shaders/d3d_common/
+    /tools/regen_d3d_common_dxbc.py
+    /src/core/*_aarch32.cpp
+    /dep/vixl/src/aarch32/
+    /dep/vixl/include/vixl/aarch32/
+    /tests/
+    /CMakeModules/
+    /Makefile.libretro
+    /libretro.osx.def
+    *.vcxproj
+    *.vcxproj.filters
+openbios https://github.com/pcsx-redux/nugget d52c1514e28c76ce71f3478e902ba6f51287a670
+    # nugget has much more in it for making PlayStation programs. The start-up screen (shell/) and modplayer/ aren't built either
+    /*
+    !/LICENSE
+    !/README.md
+    !/common.mk
+    !/nooverlay.ld
+    !/common/
+    !/monitor/
+    /monitor/*
+    !/monitor/*.h
+    !/openbios/
+    /openbios/h2700/
+    # patches/openbios/03 has these without comments and tables of bytes that aren't compiled
+    /openbios/patches/*_[0-9].c
+    /openbios/patches/generate.c
+    /openbios/patches/Makefile
+SDL3 https://github.com/libsdl-org/SDL.git 147a8ee32dbf9ac02f3794964490687b6bbda1bc
+    /*.md
+    !/README.md
+    !/CREDITS.md
+    /VisualC/
+    /VisualC-GDK/
+    /Xcode/
+    /android-project/
+    /docs/
+    /examples/
+    /test/
+    /src/hidapi/documentation/
+    /src/hidapi/testgui/
+pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git 2c1f1b67bf8a076c742dbbb9edf3572282ba9d56
+    # not built
+    /demo/
+    /docker/
+    /docs/
+    /scripts/
+    /tests/
+# The crates pogue-overlay's core/Cargo.lock names, as cargo vendor writes them. Each has its licence with it
+crates https://crates.io pogue-overlay/core/Cargo.lock

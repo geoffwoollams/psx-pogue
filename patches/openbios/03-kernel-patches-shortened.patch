@@ -1,0 +1,1262 @@
+OpenBIOS's files for games that change the console's software, without comments and tables of bytes
+that aren't compiled. upstream.txt leaves out the longer ones. Made by scripts/shorten-kernel-patches.py.
+diff --git a/openbios/patches/clear_card_1.c b/openbios/patches/clear_card_1.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/clear_card_1.c
+@@ -0,0 +1,46 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++
++// clang-format off
++
++/* Found in Cool Boarders 3 (SCUS-94251): (loaded from overlay)
++
++    This patch clears out the exception handler's memory card ISR patch.
++    Since our exception handler is similar to that of the original code,
++    we don't need to do anything special here.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior clear_card_1_execute(uint32_t* ra) { return PATCH_PASSTHROUGH; }
++
++#endif
+diff --git a/openbios/patches/custom_handler_1.c b/openbios/patches/custom_handler_1.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/custom_handler_1.c
+@@ -0,0 +1,51 @@
++/*
++
++MIT License
++
++Copyright (c) 2023 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++#include "openbios/sio0/pad.h"
++
++// clang-format off
++
++/* Found in Point Blank USA:
++
++    This patch is very much custom, and doesn't seem to be coming from the Psy-Q SDK
++    like the other patches. It's injecting two custom exception handlers into the kernel,
++    once at the beginning of the exception handler itself, and one straight into
++    0x80000080, which is probably the only time this has ever been done.
++
++    Luckily, we can simply "do nothing" when encountering this patch, as the exception
++    handler will play nice with this patch.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior custom_handler_1_execute(uint32_t* ra) { return PATCH_PASSTHROUGH; }
++
++#endif
+diff --git a/openbios/patches/initgun_1.c b/openbios/patches/initgun_1.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/initgun_1.c
+@@ -0,0 +1,46 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++
++// clang-format off
++
++/* Found in Gex (rev1.1) NTSC (SLUS-00042), file MAIN.EXE:
++
++    This patch adds a new early exception handler. We can allow it to go on, since it's
++    not going to conflict with anything from our own handler.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++// allowing it to run
++enum patch_behavior initgun_1_execute(uint32_t* ra) { return PATCH_PASSTHROUGH; }
++
++#endif
+diff --git a/openbios/patches/patch_card2_1.c b/openbios/patches/patch_card2_1.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_card2_1.c
+@@ -0,0 +1,67 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++#include "openbios/sio0/card.h"
++
++// clang-format off
++
++/* Found in Tomba! NTSC (SCUS-94236):
++
++    This patch introduces a small delay of 200 loops in the memory card handler.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_card2_1_execute(uint32_t* ra) {
++    g_mcHandlerDelayPatch = 200;
++    // The game swaps 5 of its own words with the table entry's words at +0x9c8.
++    // Prefilling the decoy with the game's words makes the swap a no-op. The
++    // source range comes from the lui/addiu pairs at ra[1]/ra[4] (t2) and
++    // ra[2]/ra[5] (t1). The swap's own offsets are checked too, because the
++    // runtime hash mask drops the immediates of ra[6] and ra[12]. If any of
++    // it is not what the header shows, rewrite the code as before.
++    if ((ra[1] >> 16) == 0x3c0a && (ra[4] >> 16) == 0x254a && (ra[2] >> 16) == 0x3c09 && (ra[5] >> 16) == 0x2529 &&
++        ra[3] == 0x8c4309c8 && ra[6] == 0x8c4309c8 && ra[12] == 0xac4809c4) {
++        uint32_t src = (ra[1] << 16) + (uint32_t)(int32_t)(int16_t)(ra[4] & 0xffff);
++        uint32_t end = (ra[2] << 16) + (uint32_t)(int32_t)(int16_t)(ra[5] & 0xffff);
++        unsigned count = (end - src) / 4;
++        if (end > src && count <= sizeof(g_patch_decoy_scratch) / sizeof(g_patch_decoy_scratch[0])) {
++            for (unsigned i = 0; i < count; i++) g_patch_decoy_scratch[i] = ((uint32_t*)src)[i];
++            g_patch_decoy_offset = 0x9c8;
++            return PATCH_DECOY;
++        }
++    }
++    ra[2] = 9 | 0x10000000;
++    ra[3] = 0;
++    return PATCH_COUNTERPATCH;
++}
++
++#endif
+diff --git a/openbios/patches/patch_card2_2.c b/openbios/patches/patch_card2_2.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_card2_2.c
+@@ -0,0 +1,63 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++#include "openbios/sio0/card.h"
++
++// clang-format off
++
++/* Found in Tales of Destiny Disc 2 (SLUS-01367):
++
++    This patch introduces a small delay of 40 loops in the memory card handler.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_card2_2_execute(uint32_t* ra) {
++    g_mcHandlerDelayPatch = 40;
++    // The game copies the words from t2 up to t1 to +0x9c8. The runtime hash
++    // mask drops the immediates, so check the offsets and that the range fits
++    // the scratch; otherwise rewrite the code as before.
++    if (ra[0] == 0x8c42016c && ra[2] == 0x8c4309c8 && (ra[3] >> 16) == 0x3c0a && (ra[4] >> 16) == 0x254a &&
++        (ra[5] >> 16) == 0x3c09 && (ra[6] >> 16) == 0x2529 && ra[7] == 0x8d480000 && ra[9] == 0xac4809c8 &&
++        ra[10] == 0x254a0004 && ra[11] == 0x1549fffb && ra[12] == 0x24420004) {
++        uint32_t src = (ra[3] << 16) + (uint32_t)(int32_t)(int16_t)(ra[4] & 0xffff);
++        uint32_t end = (ra[5] << 16) + (uint32_t)(int32_t)(int16_t)(ra[6] & 0xffff);
++        if (end > src && ((end - src) & 3) == 0 && (end - src) <= sizeof(g_patch_decoy_scratch)) {
++            g_patch_decoy_offset = 0x9c8;
++            return PATCH_DECOY;
++        }
++    }
++    ra[2] = 9 | 0x10000000;
++    ra[3] = 0;
++    return PATCH_COUNTERPATCH;
++}
++
++#endif
+diff --git a/openbios/patches/patch_card_1.c b/openbios/patches/patch_card_1.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_card_1.c
+@@ -0,0 +1,44 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++
++// clang-format off
++
++/* Found in Tomba! NTSC (SCUS-94236):
++
++    This patch will modify the fasttrack function to properly handle IREG/IMASK.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_card_1_execute(uint32_t* ra) { return PATCH_PASSTHROUGH; }
++
++#endif
+diff --git a/openbios/patches/patch_card_2.c b/openbios/patches/patch_card_2.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_card_2.c
+@@ -0,0 +1,45 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++
++// clang-format off
++
++/* Found in Tales of Destiny Disc 2 (SLUS-01367):
++
++    This patch will modify the fasttrack function to properly handle IREG/IMASK, tho it is technically a lot more problematic,
++    as it writes its new function in kernel space, around address 0x0000df80.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_card_2_execute(uint32_t* ra) { return PATCH_PASSTHROUGH; }
++
++#endif
+diff --git a/openbios/patches/patch_card_info_1.c b/openbios/patches/patch_card_info_1.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_card_info_1.c
+@@ -0,0 +1,57 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++#include "openbios/sio0/card.h"
++
++// clang-format off
++
++/* Found in Tales of Destiny Disc 2 (SLUS-01367):
++
++    The patch simply prevents a fifo write in mcInfoHandler.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_card_info_1_execute(uint32_t* ra) {
++    g_mcCardInfoPatchActivated = 1;
++    // The runtime hash mask drops the immediates, so check the offset the
++    // store goes through; otherwise rewrite the code as before.
++    if (ra[1] == 0x8c42016c && ra[3] == 0x20431988 && ra[5] == 0xac600000) {
++        g_patch_decoy_offset = 0x1988;
++        return PATCH_DECOY;
++    }
++    ra[2] = 0 | 0x10000000;
++    ra[3] = 0;
++    ra[5] = 0;
++    return PATCH_COUNTERPATCH;
++}
++
++#endif
+diff --git a/openbios/patches/patch_gte_1.c b/openbios/patches/patch_gte_1.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_gte_1.c
+@@ -0,0 +1,46 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++
++// clang-format off
++
++/* Found in Suikoden 2 NTSC (SLUS-00958):
++
++    This patch fixes older versions of the exception handler, which didn't
++    take GTE instructions into account properly. Our exception handler is
++    correct, so no patch nor behavior change is necessary. Let the patch through.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_gte_1_execute(uint32_t* ra) { return PATCH_PASSTHROUGH; }
++
++#endif
+diff --git a/openbios/patches/patch_gte_2.c b/openbios/patches/patch_gte_2.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_gte_2.c
+@@ -0,0 +1,46 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++
++// clang-format off
++
++/* Found in Xenogears NTSC (SLUS-00664):
++
++    This patch fixes older versions of the exception handler, which didn't
++    take GTE instructions into account properly. Our exception handler is
++    correct, so no patch nor behavior change is necessary. Let the patch through.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_gte_2_execute(uint32_t* ra) { return PATCH_PASSTHROUGH; }
++
++#endif
+diff --git a/openbios/patches/patch_gte_3.c b/openbios/patches/patch_gte_3.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_gte_3.c
+@@ -0,0 +1,46 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++
++// clang-format off
++
++/* Found in Alien Trilogy NTSC (SLUS-00007):
++
++    This patch fixes older versions of the exception handler, which didn't
++    take GTE instructions into account properly. Our exception handler is
++    correct, so no patch nor behavior change is necessary. Let the patch through.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_gte_3_execute(uint32_t* ra) { return PATCH_PASSTHROUGH; }
++
++#endif
+diff --git a/openbios/patches/patch_gte_4.c b/openbios/patches/patch_gte_4.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_gte_4.c
+@@ -0,0 +1,50 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++
++// clang-format off
++
++/* Found in Hitmen's Minimum demo (WURST2K.EXE):
++
++    Same as _patch_gte#1, with the same match and replacement blocks, but
++    compiled differently: it reads the exception handler pointer
++    out of the C0 table with a byte load instead of a word load.
++
++    This patch fixes older versions of the exception handler, which didn't
++    take GTE instructions into account properly. Our exception handler is
++    correct, so no patch nor behavior change is necessary. Let the patch through.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_gte_4_execute(uint32_t* ra) { return PATCH_PASSTHROUGH; }
++
++#endif
+diff --git a/openbios/patches/patch_pad_1.c b/openbios/patches/patch_pad_1.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_pad_1.c
+@@ -0,0 +1,77 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++#include "openbios/sio0/pad.h"
++
++// clang-format off
++
++/* Found in Suikoden 2 NTSC (SLUS-00958):
++
++    This patch nops out the code that automatically changes slot on pad abort,
++    and grabs the pointer to the functions that enables and disables the handler.
++    We toggle a boolean for this instead if we detect this patch, and we
++    hand it a decoy table whose captured pointers lead to our functions.
++
++    See sio0/driver.c for more details.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_pad_1_execute(uint32_t* ra) {
++    patch_disable_slotChangeOnAbort();
++    // The runtime hash mask drops the immediates, so check the offsets the
++    // decoy area is laid out for; otherwise rewrite the code as before.
++    if (ra[1] == 0x2409000b && ra[2] == 0x20430884 && ra[5] == 0x20430894 && ra[8] == 0xac400594) {
++        patch_decoy_pad();
++        return PATCH_DECOY;
++    }
++    uint32_t ptr;
++    int16_t addend;
++
++    ptr = ra[3] & 0xffff;
++    ptr <<= 16;
++    addend = ra[4] & 0xffff;
++    ptr += addend;
++    *((uint32_t*)ptr) = (uint32_t)patch_startPad;
++
++    ptr = ra[6] & 0xffff;
++    ptr <<= 16;
++    addend = ra[7] & 0xffff;
++    ptr += addend;
++    *((uint32_t*)ptr) = (uint32_t)patch_stopPad;
++
++    ra[2] = 11 | 0x10000000;
++    ra[3] = 0;
++
++    return PATCH_COUNTERPATCH;
++}
++
++#endif
+diff --git a/openbios/patches/patch_pad_2.c b/openbios/patches/patch_pad_2.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_pad_2.c
+@@ -0,0 +1,77 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++#include "openbios/sio0/pad.h"
++
++// clang-format off
++
++/* Found in Xenogears NTSC (SLUS-00664):
++
++    This patch nops out the code that automatically changes slot on pad abort,
++    and grabs the pointer to the functions that enables and disables the handler.
++    We toggle a boolean for this instead if we detect this patch, and we
++    hand it a decoy table whose captured pointers lead to our functions.
++
++    See sio0/driver.c for more details.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_pad_2_execute(uint32_t* ra) {
++    patch_disable_slotChangeOnAbort();
++    // The runtime hash mask drops the immediates, so check the offsets the
++    // decoy area is laid out for; otherwise rewrite the code as before.
++    if (ra[2] == 0x20430884 && ra[5] == 0x20430894 && ra[6] == 0x2409000b && ra[9] == 0xac400594) {
++        patch_decoy_pad();
++        return PATCH_DECOY;
++    }
++    uint32_t ptr;
++    int16_t addend;
++
++    ptr = ra[1] & 0xffff;
++    ptr <<= 16;
++    addend = ra[3] & 0xffff;
++    ptr += addend;
++    *((uint32_t*)ptr) = (uint32_t)patch_startPad;
++
++    ptr = ra[4] & 0xffff;
++    ptr <<= 16;
++    addend = ra[7] & 0xffff;
++    ptr += addend;
++    *((uint32_t*)ptr) = (uint32_t)patch_stopPad;
++
++    ra[2] = 10 | 0x10000000;
++    ra[3] = 0;
++
++    return PATCH_COUNTERPATCH;
++}
++
++#endif
+diff --git a/openbios/patches/patch_pad_3.c b/openbios/patches/patch_pad_3.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/patch_pad_3.c
+@@ -0,0 +1,63 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++#include "openbios/sio0/pad.h"
++
++// clang-format off
++
++/* Found in Pandemonium 2 PAL (SLES-00965):
++
++    This patch nops out the code that automatically changes slot on pad abort.
++    We toggle a boolean for this instead if we detect this patch.
++
++    See sio0/driver.c for more details.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior patch_pad_3_execute(uint32_t* ra) {
++    patch_disable_slotChangeOnAbort();
++
++    // The runtime hash mask drops the immediates, so check the offset and the
++    // 11-word loop the decoy is sized for; otherwise rewrite the code as before.
++    if (ra[0] == 0x8c42016c && ra[1] == 0x2409000b && ra[2] == 0x2529ffff && ra[3] == 0xac400594 &&
++        ra[4] == 0x1520fffd && ra[5] == 0x24420004) {
++        g_patch_decoy_offset = 0x594;
++        return PATCH_DECOY;
++    }
++
++    ra[2] = 2 | 0x10000000;
++    ra[3] = 0;
++
++    return PATCH_COUNTERPATCH;
++}
++
++#endif
+diff --git a/openbios/patches/remove_ChgclrPAD_1.c b/openbios/patches/remove_ChgclrPAD_1.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/remove_ChgclrPAD_1.c
+@@ -0,0 +1,63 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++#include "openbios/sio0/pad.h"
++
++// clang-format off
++
++/* Found in Suikoden 2 NTSC (SLUS-00958):
++
++    This patch nops out the code that automatically ACK pad IRQ in the handler.
++    We toggle a boolean for this instead if we detect this patch.
++
++    See sio0/driver.c for more details.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior remove_ChgclrPAD_1_execute(uint32_t* ra) {
++    patch_remove_ChgclrPAD();
++
++    // The runtime hash mask drops the immediates, so check the offset and the
++    // 9-word loop the decoy is sized for; otherwise rewrite the code as before.
++    if (ra[0] == 0x240a0009 && ra[1] == 0x8c42016c && ra[3] == 0x2043062c && ra[4] == 0xac600000 &&
++        ra[5] == 0x24630004 && ra[6] == 0x254affff && ra[7] == 0x1540fffc) {
++        g_patch_decoy_offset = 0x62c;
++        return PATCH_DECOY;
++    }
++
++    ra[2] = 7 | 0x10000000;
++    ra[3] = 0;
++
++    return PATCH_COUNTERPATCH;
++}
++
++#endif
+diff --git a/openbios/patches/remove_ChgclrPAD_2.c b/openbios/patches/remove_ChgclrPAD_2.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/remove_ChgclrPAD_2.c
+@@ -0,0 +1,63 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++#include "openbios/sio0/pad.h"
++
++// clang-format off
++
++/* Found in Xenogears NTSC (SLUS-00664):
++
++    This patch nops out the code that automatically ACK pad IRQ in the handler.
++    We toggle a boolean for this instead if we detect this patch.
++
++    See sio0/driver.c for more details.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior remove_ChgclrPAD_2_execute(uint32_t* ra) {
++    patch_remove_ChgclrPAD();
++
++    // The runtime hash mask drops the immediates, so check the offset and the
++    // 9-word loop the decoy is sized for; otherwise rewrite the code as before.
++    if (ra[0] == 0x8c42016c && ra[1] == 0x240a0009 && ra[2] == 0x2043062c && ra[3] == 0x254affff &&
++        ra[4] == 0xac600000 && ra[5] == 0x1540fffd && ra[6] == 0x24630004) {
++        g_patch_decoy_offset = 0x62c;
++        return PATCH_DECOY;
++    }
++
++    ra[2] = 5 | 0x10000000;
++    ra[3] = 0;
++
++    return PATCH_COUNTERPATCH;
++}
++
++#endif
+diff --git a/openbios/patches/send_pad_1.c b/openbios/patches/send_pad_1.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/send_pad_1.c
+@@ -0,0 +1,76 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++#include "openbios/sio0/pad.h"
++
++// clang-format off
++
++/* Found in Suikoden 2 NTSC (SLUS-00958):
++
++    This patch changes the way we send data to the pad, and grabs a pointer to
++    the function that sets the data pointers.
++    We toggle a boolean for this instead if we detect this patch, and we
++    hand it a decoy table whose captured pointer leads to our function.
++
++    See sio0/driver.c for more details.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior send_pad_1_execute(uint32_t* ra) {
++    patch_send_pad();
++    // The runtime hash mask drops the immediates, so check the offsets the
++    // decoy area is laid out for, and the copy length (t1 - src, from the
++    // lui/addiu pairs at ra[0]/ra[1] and ra[2]/ra[3]); otherwise rewrite the
++    // code as before.
++    uint32_t src = (ra[0] << 16) + (uint32_t)(int32_t)(int16_t)(ra[1] & 0xffff);
++    uint32_t end = (ra[2] << 16) + (uint32_t)(int32_t)(int16_t)(ra[3] & 0xffff);
++    if ((ra[0] >> 16) == 0x3c0a && (ra[1] >> 16) == 0x254a && (ra[2] >> 16) == 0x3c09 && (ra[3] >> 16) == 0x2529 &&
++        ra[6] == 0x204307a0 && ra[11] == 0xac4303d8 && ra[12] == 0xac4304e0 && end > src && end - src <= 64) {
++        patch_decoy_pad();
++        return PATCH_DECOY;
++    }
++    uint32_t ptr;
++    int16_t addend;
++
++    ptr = ra[7] & 0xffff;
++    ptr <<= 16;
++    addend = ra[8] & 0xffff;
++    ptr += addend;
++    *((uint32_t*)ptr) = (uint32_t)patch_setPadOutputData;
++
++    ra[2] = 15 | 0x10000000;
++    ra[3] = 0;
++
++    return PATCH_COUNTERPATCH;
++}
++
++#endif
+diff --git a/openbios/patches/send_pad_2.c b/openbios/patches/send_pad_2.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/send_pad_2.c
+@@ -0,0 +1,76 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++#include "openbios/sio0/pad.h"
++
++// clang-format off
++
++/* Found in Xenogears NTSC (SLUS-00664):
++
++    This patch changes the way we send data to the pad, and grabs a pointer to
++    the function that sets the data pointers.
++    We toggle a boolean for this instead if we detect this patch, and we
++    hand it a decoy table whose captured pointer leads to our function.
++
++    See sio0/driver.c for more details.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior send_pad_2_execute(uint32_t* ra) {
++    patch_send_pad();
++    // The runtime hash mask drops the immediates, so check the offsets the
++    // decoy area is laid out for, and the copy length (t1 - src, from the
++    // lui/addiu pairs at ra[1]/ra[5] and ra[2]/ra[6]); otherwise rewrite the
++    // code as before.
++    uint32_t src = (ra[1] << 16) + (uint32_t)(int32_t)(int16_t)(ra[5] & 0xffff);
++    uint32_t end = (ra[2] << 16) + (uint32_t)(int32_t)(int16_t)(ra[6] & 0xffff);
++    if ((ra[1] >> 16) == 0x3c0a && (ra[5] >> 16) == 0x254a && (ra[2] >> 16) == 0x3c09 && (ra[6] >> 16) == 0x2529 &&
++        ra[4] == 0x204307a0 && ra[10] == 0xac4303d8 && ra[13] == 0xac4304dc && end > src && end - src <= 64) {
++        patch_decoy_pad();
++        return PATCH_DECOY;
++    }
++    uint32_t ptr;
++    int16_t addend;
++
++    ptr = ra[3] & 0xffff;
++    ptr <<= 16;
++    addend = ra[7] & 0xffff;
++    ptr += addend;
++    *((uint32_t*)ptr) = (uint32_t)patch_setPadOutputData;
++
++    ra[2] = 12 | 0x10000000;
++    ra[3] = 0;
++
++    return PATCH_COUNTERPATCH;
++}
++
++#endif
+diff --git a/openbios/patches/sio0_hook_1.c b/openbios/patches/sio0_hook_1.c
+new file mode 100644
+--- /dev/null
++++ b/openbios/patches/sio0_hook_1.c
+@@ -0,0 +1,58 @@
++/*
++
++MIT License
++
++Copyright (c) 2021 PCSX-Redux authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++*/
++
++#include <stdint.h>
++
++#include "openbios/patches/patches.h"
++
++// clang-format off
++
++/* Found in Pocket Tuner (SLPS-02218), and in Pocket MuuMuu (SCPS-10076) at different addresses:
++
++    This installs an SIO0 byte transfer handler into the first patch slot of the
++    exception handler, used to talk to the PocketStation. On an SIO0 interrupt
++    during a transfer, the hook moves one byte through the SIO0 data register,
++    acknowledges the interrupt, and normally returns from the exception itself
++    by reloading at, v0, v1, ra and EPC from the current thread's registers.
++    Otherwise it runs the 3 saved slot words and returns into the exception
++    handler.
++
++    Our exception handler has the same layout as the retail one up to and
++    including the patch slots, and the same register save area, so the hook
++    works as is and we don't need to do anything special here.
++
++    The game installs the hook from its interrupt handler, between the command and
++    the data bytes of a card transfer, so this patch is marked quiet: logging it on
++    the TTY delays the transfer enough to make it fail.
++ */
++
++// clang-format on
++
++#ifndef GENERATE_HASHES
++
++enum patch_behavior sio0_hook_1_execute(uint32_t* ra) { return PATCH_PASSTHROUGH; }
++
++#endif
