@@ -46,7 +46,7 @@ sed -n '/^This software is available under 2 licenses/,$p' $dep/stb/include/stb_
     show "glad: glad.c, khrplatform.h"
 comment $dep/vulkan-loader/include/vulkan/vulkan.h | show "Vulkan headers: vulkan.h"
 comment $dep/libretro-common/include/libretro.h | show "libretro-common: libretro.h (and the same in its other files)"
-show "SDL3: LICENSE.txt" < upstream/SDL3/LICENSE.txt
+scripts/sdl-licences.sh upstream/SDL3
 show "pogue-overlay: THIRD-PARTY.md" < upstream/pogue-overlay/THIRD-PARTY.md
 show "pogue-overlay: COPYING.LIB" < upstream/pogue-overlay/COPYING.LIB
 show "pogue-overlay: NOTICE" < upstream/pogue-overlay/NOTICE
