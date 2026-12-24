@@ -30,6 +30,7 @@ static constexpr char USAGE[] =
   "      --title NAME         the window's title\n"
   "      --disc PATH          a disc of the game's set, in order; once for each\n"
   "      --player DEVICE=N    gives a controller's id, or keyboard, to player N; the rest are player 1's\n"
+  "      --only-players       the rest are nobody's: this copy ignores them, the keyboard and mouse included\n"
   "      --windowed           starts in a window rather than full screen\n"
   "      --set NAME=VALUE     a setting\n"
   "      --bios PATH          the BIOS of a console you own, in place of the free one built in\n"
@@ -268,6 +269,11 @@ static int Main(int argc, char** argv)
     if (arg == "--windowed")
     {
       launch.windowed = true;
+      continue;
+    }
+    if (arg == "--only-players")
+    {
+      OnlyPlayers();
       continue;
     }
     if (arg.compare(0, 2, "--") != 0)

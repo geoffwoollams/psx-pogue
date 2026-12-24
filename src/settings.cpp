@@ -113,6 +113,9 @@ int PrintSettings()
     }
     json.Key("about").Text(setting.about).Close('}');
   }
+  // Not for --set: a program that lists it takes this option of launch
+  json.Open('{').Key("name").Text("--only-players").Key("default").Text("off").Key("option").Bool(true);
+  json.Key("about").Text("Devices that --player doesn't name are ignored, the keyboard and mouse included").Close('}');
   json.Close(']').Print();
   return 0;
 }

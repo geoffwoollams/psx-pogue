@@ -1,11 +1,14 @@
 #include "video.h"
 
 #include "settings.h"
+#include "watch.h"
 
 #include <glad.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace pogue::video {
@@ -175,6 +178,94 @@ void DrawPicture(int x, int y, int width, int height, int native_scale)
   glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+const char* Parent()
+{
+  const char* parent = std::getenv("POGUE_WINDOW_PARENT");
+  return parent && *parent ? parent : nullptr;
+}
+
+struct WindowError // Xlib's XErrorEvent
+{
+  int type;
+  void* display;
+  unsigned long id, serial;
+  unsigned char code, request, minor;
+};
+std::atomic<unsigned long> s_inside_as;
+std::atomic<bool> s_not_put_in, s_gone;
+
+// The other program is gone, and this window with it: the game ends as if it was told to
+void WindowIsGone()
+{
+  s_gone = true;
+  watch::End();
+}
+
+int WindowFailed(void*, WindowError* error)
+{
+  constexpr int BAD_WINDOW = 3, BAD_DRAWABLE = 9;
+  const unsigned long ours = s_inside_as;
+  if (!ours) s_not_put_in = true;
+  else if (error->id == ours && (error->code == BAD_WINDOW || error->code == BAD_DRAWABLE)) WindowIsGone();
+  return 0;
+}
+
+struct WindowGone // Xlib's XDestroyWindowEvent
+{
+  int type;
+  unsigned long serial;
+  int sent;
+  void* display;
+  unsigned long told, window;
+};
+
+// Drawing into a window that is gone needn't fail
+bool WindowEvent(void*, XEvent* event)
+{
+  constexpr int DESTROY_NOTIFY = 17;
+  const auto* gone = reinterpret_cast<const WindowGone*>(event);
+  if (gone->type == DESTROY_NOTIFY && gone->window == s_inside_as) WindowIsGone();
+  return true;
+}
+
+// Puts the window into the other program's before it is ever seen
+bool EnterParent()
+{
+  using Id = unsigned long;
+  char* end = nullptr;
+  const Id parent = std::strtoul(Parent(), &end, 10);
+  if (!parent || *end) return SDL_SetError("POGUE_WINDOW_PARENT isn't a window's number: %s", Parent());
+  const SDL_PropertiesID all = SDL_GetWindowProperties(s_window);
+  void* display = SDL_GetPointerProperty(all, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
+  const Id window = Id(SDL_GetNumberProperty(all, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+  if (!display) return SDL_SetError("POGUE_WINDOW_PARENT is for X11 only");
+  SDL_SharedObject* library = SDL_LoadObject("libX11.so.6"); // SDL has it open too
+  const auto find = [&](const char* name) { return library ? SDL_LoadFunction(library, name) : nullptr; };
+  using Handler = int (*)(void*, WindowError*);
+  const auto handle = reinterpret_cast<Handler (*)(Handler)>(find("XSetErrorHandler"));
+  const auto measure = reinterpret_cast<int (*)(void*, Id, Id*, int*, int*, unsigned*, unsigned*, unsigned*, unsigned*)>(find("XGetGeometry"));
+  const auto move = reinterpret_cast<int (*)(void*, Id, Id, int, int)>(find("XReparentWindow"));
+  const auto sync = reinterpret_cast<int (*)(void*, int)>(find("XSync"));
+  if (!handle || !measure || !move || !sync) return SDL_SetError("libX11.so.6 can't be used");
+  sync(display, 0);
+  handle(WindowFailed);
+  Id root;
+  int x, y;
+  unsigned width, height, border, depth;
+  if (!measure(display, parent, &root, &x, &y, &width, &height, &border, &depth)) s_not_put_in = true;
+  else move(display, window, parent, 0, 0);
+  sync(display, 0);
+  if (s_not_put_in) return SDL_SetError("there is no window %lu to be in", parent);
+  s_inside_as = window;
+  SDL_SetX11EventHook(WindowEvent, nullptr);
+  // Its size is only known once it is there
+  SDL_ShowWindow(s_window);
+  SDL_SyncWindow(s_window);
+  SDL_GetWindowSizeInPixels(s_window, &x, &y);
+  Log("window: in %lu, %dx%d", parent, x, y);
+  return true;
+}
+
 bool SavePixels(int x, int y, int width, int height, const fs::path& path)
 {
   if (width <= 0 || height <= 0) return false;
@@ -206,8 +297,13 @@ bool Open(const std::string& title, bool windowed, bool widescreen, SDL_WindowFl
   if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &display)) height = std::clamp(display.h * 2 / 3, 240, 1440);
   const int width = widescreen ? height * 16 / 9 : height * 4 / 3;
   s_window = SDL_CreateWindow(title.c_str(), width, height, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
-                              (windowed ? 0 : SDL_WINDOW_FULLSCREEN) | flags);
+                              (Inside() ? SDL_WINDOW_HIDDEN | SDL_WINDOW_BORDERLESS : windowed ? 0 : SDL_WINDOW_FULLSCREEN) | flags);
   if (!s_window) return false;
+  if (Inside() && !EnterParent())
+  {
+    Close();
+    return false;
+  }
   s_context = SDL_GL_CreateContext(s_window);
   if (!s_context || !gladLoadGLLoader(reinterpret_cast<GLADloadproc>(SDL_GL_GetProcAddress)))
   {
@@ -228,11 +324,14 @@ bool Open(const std::string& title, bool windowed, bool widescreen, SDL_WindowFl
 void Close()
 {
   if (s_context) SDL_GL_DestroyContext(s_context);
-  if (s_window) SDL_DestroyWindow(s_window);
+  // (SDL would wait for ever for word that it is hidden)
+  if (s_window && !s_gone) SDL_DestroyWindow(s_window);
   s_context = nullptr, s_window = nullptr;
 }
 
 SDL_Window* Window() { return s_window; }
+bool Inside() { return Parent(); }
+bool Gone() { return s_gone; }
 bool Accelerated() { return s_accelerated; }
 const std::string& Card() { return s_card; }
 

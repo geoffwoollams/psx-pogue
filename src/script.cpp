@@ -20,6 +20,7 @@ bool s_active;
 long s_turn;
 SDL_Joystick* s_pads[4];
 int s_count = 1;
+bool s_alike; // all of one model
 
 const std::map<std::string, int> BUTTONS = {
   {"cross", SDL_GAMEPAD_BUTTON_SOUTH}, {"circle", SDL_GAMEPAD_BUTTON_EAST}, {"square", SDL_GAMEPAD_BUTTON_WEST},
@@ -40,9 +41,10 @@ SDL_Joystick* AddPad(int number)
   pad.vendor_id = 0xFFFF, pad.product_id = 0xFFFF;
   pad.naxes = SDL_GAMEPAD_AXIS_COUNT;
   pad.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-  pad.name = names[number].c_str();
-  pad.Rumble = [](void*, Uint16 strong, Uint16 weak) {
-    Log("script: rumble %u %u at turn %ld", strong, weak, s_turn);
+  pad.name = names[s_alike ? 0 : number].c_str();
+  pad.userdata = reinterpret_cast<void*>(intptr_t(number + 1));
+  pad.Rumble = [](void* data, Uint16 strong, Uint16 weak) {
+    Log("script: rumble %u %u at turn %ld of %d", strong, weak, s_turn, int(reinterpret_cast<intptr_t>(data)));
     return true;
   };
   return SDL_OpenJoystick(SDL_AttachVirtualJoystick(&pad));
@@ -84,6 +86,7 @@ bool Read()
   std::ifstream file(path);
   if (!file) return false;
   s_active = true;
+  bool background = true;
   long turn = 0;
   for (std::string line; std::getline(file, line);)
   {
@@ -99,7 +102,8 @@ bool Read()
       words.erase(words.begin());
     }
     if (words.empty()) continue;
-    if (words[0] == "pads" && words.size() > 1) s_count = std::clamp(std::atoi(words[1].c_str()), 0, 4);
+    if (words[0] == "background" && words.size() > 1) background = words[1] == "on";
+    else if (words[0] == "pads" && words.size() > 1) s_count = std::clamp(std::atoi(words[1].c_str()), 0, 4), s_alike = words.size() > 2;
     else if ((words[0] == "press" || words[0] == "key") && words.size() > 1)
     {
       const long time = words.size() > 2 ? std::atol(words[2].c_str()) : 6;
@@ -116,7 +120,7 @@ bool Read()
       }
     else s_commands.emplace(turn, words);
   }
-  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, background ? "1" : "0");
   return true;
 }
 
@@ -142,7 +146,16 @@ void Run(void (*other)(const std::vector<std::string>& words))
     else if (words[0] == "release" && words.size() > 1) Set(words[1], 0);
     else if (words[0] == "keydown" && words.size() > 1) Key(words[1], true);
     else if (words[0] == "keyup" && words.size() > 1) Key(words[1], false);
-    else if (words[0] == "unplug") SDL_DetachVirtualJoystick(SDL_GetJoystickID(s_pads[0]));
+    else if (words[0] == "unplug" || words[0] == "plug")
+    {
+      const int pad = words.size() > 1 ? std::clamp(std::atoi(words[1].c_str()), 1, 4) - 1 : 0;
+      if (words[0] == "unplug") SDL_DetachVirtualJoystick(SDL_GetJoystickID(s_pads[pad]));
+      else
+      {
+        s_pads[pad] = AddPad(pad);
+        for (const char* trigger : {"l2", "r2"}) Set(std::to_string(pad + 1) + ":" + trigger, 0);
+      }
+    }
     else other(words);
   }
   ++s_turn;

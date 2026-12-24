@@ -8,6 +8,8 @@ rm -rf "$work"; mkdir -p "$work/discs"
 export XDG_RUNTIME_DIR=$work/run; mkdir -m 700 "$XDG_RUNTIME_DIR"
 export WAYLAND_DISPLAY=/nonexistent DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent PIPEWIRE_REMOTE=none PULSE_SERVER=unix:/nonexistent ALSA_CONFIG_PATH=/nonexistent
 unset DISPLAY XAUTHORITY
+# nor to a real controller: only the scripts' own
+export SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0xffff/0xffff
 python3 tests/images.py "$work/discs"
 command -v chdman > /dev/null && chdman createcd -i "$work/discs/Test Game (Europe).cue" -o "$work/discs/packed.chd" > /dev/null 2>&1
 # a disc whose sectors have no headers, as a CD (how many PlayStation 2 DVDs are kept) and as a DVD
@@ -254,6 +256,105 @@ grep -q "force\|told" "$work/heldup/data/log.txt" && bad "a game that was held u
 echo "$passed $failed" > "$work/5.count"; } > "$work/5.log" 2>&1 &
 wait # those before are timed
 
+# Several copies share the controllers: three of one model and the keyboard, all used at the same time
+model=ff00c23affff0000ffff000000007601
+{ passed=0 failed=0
+share() { # NAME WHAT-IS-HELD [OPTION...]
+    local name=$1 want=$2 got; shift 2
+    LP_NO_RAST=true play "$name" "$game" 0 --set link_cable=off "$@" <<'S'
+pads 3 alike
+20 hold 1:cross
+20 hold 2:circle
+20 hold 3:square
+20 keydown F
+26 held
+27 release 1:cross
+27 release 2:circle
+27 release 3:square
+27 keyup F
+30 shake 1
+40 hold 2:select
+40 hold 2:circle
+50 held
+51 release 2:select
+51 release 2:circle
+60 press 2:circle
+80 held
+81 later 0 keys
+100 held
+101 unplug 1
+110 plug 1
+120 hold 1:cross
+126 held
+127 release 1:cross
+130 unplug 2
+140 hold 1:cross
+146 held
+147 release 1:cross
+150 plug 2
+160 hold 2:circle
+166 held
+167 release 2:circle
+170 unplug 1
+170 unplug 2
+180 plug 2
+190 hold 2:circle
+196 held
+197 release 2:circle
+200 plug 1
+210 hold 1:cross
+210 hold 2:circle
+216 held
+220 quit
+S
+    got=$(sed -n 's/^held: \([0-9a-f]*\) 0, \(.\).*/\1\2/p' "$work/$name/data/log.txt" | tr '\n' ' ')
+    [ "$got" = "$want " ] && ok || bad "$name: $got, not $want"
+}
+shakes() { local got; got=$(sed -n 's/^script: rumble 32768 0 at .* of //p' "$work/$1/data/log.txt" | tr '\n' ' '); [ "$got" = "$2" ] && ok || bad "$1: shakes $got, not $2"; }
+# in the end two are away at once and come back in other sockets: they wait for each other, and keep their order
+share all "303g 0m 0g 0m 0m 1g 100g 100g 101g"; shakes all "1 2 3 "
+share first "1g 0g 0g 0g 1g 1g 0g 0g 100g" --only-players --player $model=1; shakes first "1 "
+share next "100g 0m 0g 0g 0g 0g 100g 0g 1g" --only-players --player "$model#2=1"; shakes next "2 "
+share keyboard "200g 0g 0g 0m 0m 0m 0m 0m 0m" --only-players --player keyboard=1; shakes keyboard ""
+share nobody "0g 0g 0g 0g 0g 0g 0g 0g 0g" --only-players; shakes nobody ""
+"$program" settings > "$work/options.json"; [ "$(json "$work/options.json" '[x["default"] for x in d if x["name"] == "--only-players"]')" = "['off']" ] && ok || bad "settings: no --only-players"
+# CONTROLLERS=1: the same order in every copy, also when the system's own changes. Every program on the computer sees these two
+if [ -n "$CONTROLLERS" ]; then
+    real=030090b00df000000100000001000000
+    export SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0xf00d/0x0001
+    coproc pads { exec python3 tests/controllers.py; }
+    pad() { local answer; echo "$*" >&"${pads[1]}"; read -r answer <&"${pads[0]}"; sleep 0.5; }
+    for each in "early 900" "late 400"; do
+        read -r name turns <<< "$each"
+        if [ $name = early ]; then pad plug 1 test-9; pad plug 2 test-3; else pad unplug 1; pad unplug 2; pad plug 2 test-3; pad plug 1 test-9; fi
+        for n in 1 2; do
+            [ $n = 1 ] && id=$real || id="$real#2"
+            (LP_NO_RAST=true play "real-$name-$n" "$game" 0 --set link_cable=off --only-players --player "$id=1" <<< "pads 0
+$turns quit") &
+        done
+        sleep 4
+    done
+    pad unplug 1; pad plug 1 test-5; sleep 1
+    exec {pads[1]}>&-; wait
+    for name in early late; do
+        [ "$(grep "$real.*player 1" "$work/real-$name-1/data/log.txt" | sed 's/.* at //' | sort -u | tr '\n' ' ')" = "test-3 " ] && ok || bad "real-$name-1: another one's controller"
+        [ "$(grep "$real.*player 1" "$work/real-$name-2/data/log.txt" | sed 's/.* at //' | sort -u | tr '\n' ' ')" = "test-5 test-9 " ] && ok || bad "real-$name-2: another one's controller"
+    done
+fi
+echo "$passed $failed" > "$work/7.count"; } > "$work/7.log" 2>&1
+
+# In a window of another program, on an X11 display that nobody sees
+{ passed=0 failed=0
+if ! command -v xvfb-run > /dev/null; then echo "no xvfb-run here: a part of a screen isn't tested"
+else
+    mkdir "$work/part"
+    env SDL_VIDEO_DRIVER=x11 xvfb-run -a -s "-screen 0 1920x1080x24" python3 -I tests/part.py "$program" "$work/discs/Test Game (Europe).cue" "$work/part" "$slower" > "$work/part/said" 2>&1
+    grep -v '^[0-9]* [0-9]*$' "$work/part/said"
+    read -r passed failed <<< "$(tail -n 1 "$work/part/said")"
+    [[ $passed$failed =~ ^[0-9]+$ ]] || passed=0 failed=1
+fi
+echo "$passed $failed" > "$work/8.count"; } > "$work/8.log" 2>&1 &
+
 # Two consoles and a link cable, with a program that checks the port and then swaps rounds of bytes (images.py): yellow while nobody
 # is there, green in the rounds, blue while the other one holds cross, red if something is wrong. Two computers are two network namespaces.
 # one NAME DISC [OPTION...] < SCRIPT
@@ -290,7 +391,7 @@ one_by_one() { [ "$slower" = 1 ] || wait; } # an emulated processor has no time 
 # nor for drawing, as every picture of a linked game is shown: the logs and the ends count there
 [ "$slower" = 1 ] || { export LP_NO_RAST=true; echo "the pictures of linked games aren't looked at"; }
 export PSX_POGUE_SLOWER=$((slower > 12 ? 12 : slower))
-export -f one; export work program slower LAN_TEST_TAILSCALE=/nonexistent
+export -f one; export model work program slower LAN_TEST_TAILSCALE=/nonexistent
 disc="cable/Cable Test (Europe).cue"; export disc
 { passed=0 failed=0
 if ! unshare --map-current-user --keep-caps -mn true 2> /dev/null; then echo "no network namespaces here: the link cable isn't tested"
@@ -345,7 +446,8 @@ one_by_one
 # three copies on one computer, one of them for nobody, with another game and one that has the cable switched off
 cable 'for n in 1 2 3; do one "three-$n" "$disc" --set renderer=software <<< "fast on
 400 shot @1.png
-1200 shot @2.png
+800 shot @2.png
+1200 shot @3.png
 1210 quit" & p="$p $!"; done
     one other "cable/Another Test (Europe).cue" <<< "fast on
 800 shot @1.png
@@ -353,6 +455,21 @@ cable 'for n in 1 2 3; do one "three-$n" "$disc" --set renderer=software <<< "fa
     one off "$disc" --set link_cable=off <<< "fast on
 400 shot @1.png
 410 quit" & p="$p $!"; wait $p' &
+one_by_one
+# two copies on one computer with a controller each: each one's player is the first of its own console
+cable 'one own-1 "$disc" --set renderer=software --only-players --player $model=1 <<< "pads 2 alike
+$meets
+210 hold 2:cross
+280 shot @2.png
+290 hold 1:cross
+400 shot @3.png
+500 quit" & a=$!
+    one own-2 "$disc" --set renderer=software --only-players --player "$model#2=1" <<< "pads 2 alike
+$meets
+210 hold 1:cross
+280 shot @2.png
+400 shot @3.png
+500 quit"; wait $a' &
 one_by_one
 # what comes from strangers does nothing
 cable 'python3 -I tests/stranger.py $((40 * slower)) > $work/stranger & s=$!
@@ -385,7 +502,7 @@ one_by_one
 one_by_one
 fi
 wait
-for name in stays leaves follows survives named called far-1 far-2 three-1 three-2 three-3 other off hostile-1 hostile-2 waiting ends-1 ends-2; do ended $name 0; done
+for name in stays leaves follows survives named called far-1 far-2 three-1 three-2 three-3 other off own-1 own-2 hostile-1 hostile-2 waiting ends-1 ends-2; do ended $name 0; done
 ended crashes 139
 if command -v wg > /dev/null; then
     for name in vpn-1 vpn-2; do ended $name 0; sees $name/1 green; done
@@ -397,11 +514,15 @@ if command -v wg > /dev/null; then
 fi
 for name in stays leaves follows survives crashes named called far-1 far-2 hostile-1 hostile-2 ends-1 ends-2; do sees $name/1 green; done
 for name in far-1/2 far-2/2 hostile-1/2 hostile-2/2 stays/3 stays/5; do sees $name green; done
+for name in own-1/1 own-1/2 own-1/3 own-2/1 own-2/2; do sees $name green; done; sees own-2/3 blue
 sees stays/2 blue; sees stays/4 yellow; sees survives/2 yellow; sees other/1 yellow; sees off/1 yellow
 [ "$(grep -c "link cable: in" "$work/stays/data/log.txt")" = 2 ] && ok || bad "stays: not in twice"
 log stays "state 1: not loaded while the link cable is in"
 if [ "$slower" != 1 ]; then [ "$(grep -l "link cable: in" "$work"/three-?/data/log.txt | wc -l)" = 2 ] && ok || bad "three: not two of them linked"
-else [ "$(for n in 1 2 3; do paint three-$n/1; done | sort | tr '\n' ,)" = green,green,yellow, ] && ok || bad "three: $(for n in 1 2 3; do paint three-$n/1; done | tr '\n' ,)"; fi
+else # they don't start at the same moment, so two are linked in one of the pictures at least
+    three=$(for n in 1 2 3; do for each in 1 2 3; do paint three-$n/$each; done | sort -u | head -n 1; done | sort | tr '\n' ,)
+    [ "$three" = green,green,yellow, ] && ok || bad "three: $three"
+fi
 read -r sent _ heard _ < "$work/stranger"; [ "$sent" -gt 1000 ] && [ "$heard" -gt 0 ] && ok || bad "strangers: $sent sent, $heard heard"
 without off "link cable"; without other "link cable: in"
 for name in stays leaves survives named far-1 far-2 hostile-1 hostile-2; do without $name "went apart"; done
@@ -414,7 +535,7 @@ wait
 "$program" controllers > "$work/controllers.json" && [ "$(json "$work/controllers.json" 'type(d).__name__')" = list ] && ok || bad controllers
 after=$(cd "$work/discs" && find . | sort | xargs -d '\n' stat -c '%n %s %Y' | sha256sum)
 [ "$before" = "$after" ] && ok || bad "something was written beside the discs"
-for n in 1 2 3 4 5 6; do
+for n in 1 2 3 4 5 7 8 6; do
     cat "$work/$n.log"
     read -r p f < "$work/$n.count" || f=1
     passed=$((passed + p)) failed=$((failed + f))

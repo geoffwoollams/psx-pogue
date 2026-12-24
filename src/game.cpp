@@ -315,6 +315,9 @@ void DoActions()
 
 void DoEvent(const SDL_Event& event)
 {
+  // Controllers come and go whether or not the menu is open
+  if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) input::Event(event);
+  if (!input::Ours(event)) return;
   if (event.type == SDL_EVENT_MOUSE_MOTION)
   {
     r.mouse_at = SDL_GetTicks();
@@ -327,11 +330,9 @@ void DoEvent(const SDL_Event& event)
   if (event.type == SDL_EVENT_KEY_DOWN && (event.key.scancode == SDL_SCANCODE_F11 ||
                                            (event.key.scancode == SDL_SCANCODE_RETURN && event.key.mod & SDL_KMOD_ALT)))
   {
-    if (!event.key.repeat) SDL_SetWindowFullscreen(video::Window(), !(SDL_GetWindowFlags(video::Window()) & SDL_WINDOW_FULLSCREEN));
+    if (!event.key.repeat && !video::Inside()) SDL_SetWindowFullscreen(video::Window(), !(SDL_GetWindowFlags(video::Window()) & SDL_WINDOW_FULLSCREEN));
     return;
   }
-  // Controllers come and go whether or not the menu is open
-  if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) input::Event(event);
   if (pogue_overlay_sdl3_event(r.helper, &event)) return;
   if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) r.running = false;
   if (event.type != SDL_EVENT_GAMEPAD_ADDED && event.type != SDL_EVENT_GAMEPAD_REMOVED) input::Event(event);
@@ -476,6 +477,13 @@ void DoScript(const std::vector<std::string>& words)
   }
   else if (what == "later" && words.size() > 2) DoLater(words[2], std::atof(value.c_str()));
   else if (what == "card") cards::Change();
+  else if (what == "held")
+  {
+    const Pads pads = input::Now();
+    Log("held: %x %x, %s%s", unsigned(pads.port[0].buttons), unsigned(pads.port[1].buttons), pogue_overlay_has_input(r.overlay) ? "menu" : "game",
+        SDL_GetKeyboardFocus() ? "" : ", not in front");
+  }
+  else if (what == "shake") input::Rumble(unsigned(number - 1), RETRO_RUMBLE_STRONG, 0x8000);
   else if (what == "report")
   {
     const audio::Report sound = audio::Measure();
@@ -496,7 +504,8 @@ bool WantsOut(uint64_t stuck)
   constexpr float BAR = 32, BUTTON = 46; // the title bar's, before its scale
   static SDL_Event events[256];
   if (SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED)) return true;
-  int count = SDL_PeepEvents(events, int(std::size(events)), SDL_PEEKEVENT, SDL_EVENT_MOUSE_BUTTON_UP, SDL_EVENT_MOUSE_BUTTON_UP);
+  const bool keyboard = input::HasKeyboard();
+  int count = !keyboard ? 0 : SDL_PeepEvents(events, int(std::size(events)), SDL_PEEKEVENT, SDL_EVENT_MOUSE_BUTTON_UP, SDL_EVENT_MOUSE_BUTTON_UP);
   int width, height;
   SDL_GetWindowSizeInPixels(video::Window(), &width, &height);
   const float density = SDL_GetWindowPixelDensity(video::Window()), bar = float(pogue_overlay_bar_height(r.overlay));
@@ -512,7 +521,7 @@ bool WantsOut(uint64_t stuck)
   // What opens the menu, where quitting is
   const uint64_t now = SDL_GetTicksNS();
   const auto waited = [now](uint64_t at) { return now >= at + FOR_MENU * 1'000'000; };
-  count = SDL_PeepEvents(events, int(std::size(events)), SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN);
+  count = !keyboard ? 0 : SDL_PeepEvents(events, int(std::size(events)), SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN);
   for (int i = 0; i < count; ++i)
     if (events[i].key.scancode == SDL_SCANCODE_ESCAPE && events[i].key.mod & SDL_KMOD_SHIFT && waited(events[i].key.timestamp)) return true;
   count = SDL_PeepEvents(events, int(std::size(events)), SDL_PEEKEVENT, SDL_EVENT_GAMEPAD_BUTTON_DOWN, SDL_EVENT_GAMEPAD_BUTTON_UP);
@@ -599,6 +608,7 @@ void MakeOverlay(const Launch& launch)
   if (!launch.title.empty() || !settings.title) settings.title = r.name.c_str();
   else r.name = settings.title;
   r.menu = settings.menu;
+  if (video::Inside()) settings.bar = false;
   settings.log = [](void*, const char* line) { Log("menu: %s", line); };
   r.overlay = pogue_overlay_new(&settings);
   if (settings.icon)
@@ -619,7 +629,7 @@ int End(int status)
   if (r.helper) pogue_overlay_sdl3_detach(r.helper);
   if (r.overlay) pogue_overlay_free(r.overlay);
   video::Close();
-  SDL_Quit();
+  if (!video::Gone()) SDL_Quit();
   return status;
 }
 
@@ -660,7 +670,8 @@ int Play(const Launch& launch)
   graphics::Choose();
   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
   SDL_SetAppMetadata(r.name.c_str(), nullptr, "pogue");
-  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) return Fail("no-window", std::string("no window can be shown: ") + SDL_GetError());
+  input::Prepare();
+  if (!SDL_Init(SDL_INIT_VIDEO)) return Fail("no-window", std::string("no window can be shown: ") + SDL_GetError());
   MakeOverlay(launch);
   const bool wide = On("widescreen");
   if (!video::Open(r.name, launch.windowed, wide, pogue_overlay_sdl3_window_flags(r.overlay)))
@@ -676,6 +687,8 @@ int Play(const Launch& launch)
   const std::string& renderer = Get("renderer");
   if (renderer != "software" && !video::Accelerated()) graphics::TryAnother("the processor draws in its place");
 
+  // After the menu, which opens all it finds as it starts, and from here on those it is told of
+  if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) Log("warning controllers: %s", SDL_GetError());
   script::Start();
   start.hardware = renderer == "opengl" || (renderer == "auto" && video::Accelerated());
   start.folder = core_folder;
@@ -683,7 +696,14 @@ int Play(const Launch& launch)
   start.players = input::Players();
   input::Open(start.digital);
   const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(video::Window()));
-  const int lines = mode ? int(float(mode->h) * mode->pixel_density) : 1080;
+  int lines = mode ? int(float(mode->h) * mode->pixel_density) : 1080;
+  if (video::Inside())
+  {
+    // As high as the picture is in a part of the screen, which can be narrower than it
+    int width;
+    SDL_GetWindowSizeInPixels(video::Window(), &width, &lines);
+    lines = std::min(lines, wide ? width * 9 / 16 : width * 3 / 4);
+  }
   start.options = CoreOptions(lines, start.hardware);
   // A multitap holds four, and the fifth is in the other port
   if (start.players > 2) start.options.emplace("ControllerPorts_MultitapMode", start.players > 5 ? "BothPorts" : "Port1Only");
