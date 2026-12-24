@@ -341,7 +341,8 @@ $turns quit") &
         [ "$(grep "$real.*player 1" "$work/real-$name-2/data/log.txt" | sed 's/.* at //' | sort -u | tr '\n' ' ')" = "test-5 test-9 " ] && ok || bad "real-$name-2: another one's controller"
     done
 fi
-echo "$passed $failed" > "$work/7.count"; } > "$work/7.log" 2>&1
+echo "$passed $failed" > "$work/7.count"; } > "$work/7.log" 2>&1 &
+wait
 
 # In a window of another program, on an X11 display that nobody sees
 { passed=0 failed=0
