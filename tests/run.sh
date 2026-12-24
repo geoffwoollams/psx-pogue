@@ -356,6 +356,26 @@ else
 fi
 echo "$passed $failed" > "$work/8.count"; } > "$work/8.log" 2>&1 &
 
+# On a Wayland desktop that nobody sees and that leaves the window's frame to libdecor: the window opens also when SDL's thread for
+# the pointer has read its first event before libdecor looks for it (late.c)
+{ passed=0 failed=0
+if ! command -v gamescope > /dev/null || ! command -v cc > /dev/null; then echo "no gamescope or no C compiler here: a window on Wayland isn't tested"
+elif ! cc -shared -fPIC tests/late.c -o "$work/late.so" -ldl; then bad "tests/late.c doesn't compile"
+else
+    mkdir "$work/wayland"; echo "10 quit" > "$work/wayland/script"
+    # gamescope's own exit status says nothing of the program's
+    env -u WAYLAND_DISPLAY timeout -k 5 $((60 * slower)) gamescope --backend headless -W 1280 -H 800 --expose-wayland -- \
+        sh -c 'dir=$1; shift; "$@" > "$dir/out" 2> "$dir/err"; echo $? > "$dir/status"' sh "$work/wayland" \
+        env -u DISPLAY SDL_VIDEO_DRIVER=wayland SDL_AUDIO_DRIVER=dummy HOME="$work/wayland" PSX_POGUE_DATA="$work/wayland/data" \
+        PSX_POGUE_SCRIPT="$work/wayland/script" LATE="$work/wayland/late" timeout -k 5 $((30 * slower)) env LD_PRELOAD="$work/late.so" \
+        "$program" launch "$game" --windowed --set renderer=software > "$work/wayland/gamescope.log" 2>&1
+    got=$(cat "$work/wayland/status" 2> /dev/null || echo none)
+    [ "$got" = 0 ] && ok || bad "wayland: exit status $got, not 0: $(tail -n 3 "$work/wayland/err" "$work/wayland/gamescope.log" 2> /dev/null)"
+    [ -s "$work/wayland/late" ] && ok || bad "wayland: nothing was late"
+    log wayland "^graphics: .*, wayland$"
+fi
+echo "$passed $failed" > "$work/9.count"; } > "$work/9.log" 2>&1 &
+
 # Two consoles and a link cable, with a program that checks the port and then swaps rounds of bytes (images.py): yellow while nobody
 # is there, green in the rounds, blue while the other one holds cross, red if something is wrong. Two computers are two network namespaces.
 # one NAME DISC [OPTION...] < SCRIPT. It stays in the group of processes it is started from, by which two started together know each other
@@ -609,7 +629,7 @@ wait
 "$program" controllers > "$work/controllers.json" && [ "$(json "$work/controllers.json" 'type(d).__name__')" = list ] && ok || bad controllers
 after=$(cd "$work/discs" && find . | sort | xargs -d '\n' stat -c '%n %s %Y' | sha256sum)
 [ "$before" = "$after" ] && ok || bad "something was written beside the discs"
-for n in 1 2 3 4 5 7 8 6; do
+for n in 1 2 3 4 5 7 8 9 6; do
     cat "$work/$n.log"
     read -r p f < "$work/$n.count" || f=1
     passed=$((passed + p)) failed=$((failed + f))
