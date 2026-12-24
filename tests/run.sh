@@ -357,11 +357,11 @@ echo "$passed $failed" > "$work/8.count"; } > "$work/8.log" 2>&1 &
 
 # Two consoles and a link cable, with a program that checks the port and then swaps rounds of bytes (images.py): yellow while nobody
 # is there, green in the rounds, blue while the other one holds cross, red if something is wrong. Two computers are two network namespaces.
-# one NAME DISC [OPTION...] < SCRIPT
+# one NAME DISC [OPTION...] < SCRIPT. It stays in the group of processes it is started from, by which two started together know each other
 one() {
     local dir=$work/$1 path=$work/discs/$2; shift 2; mkdir -p "$dir"; sed "s#@#$dir/#g" > "$dir/script"
-    env SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME="$dir" PSX_POGUE_DATA="$dir/data" PSX_POGUE_SCRIPT="$dir/script" \
-        timeout -k 5 $((60 * slower)) "$program" launch "$path" --windowed "$@" > "$dir/out" 2> "$dir/err"
+    env SDL_VIDEO_DRIVER=${DRIVER:-offscreen} SDL_AUDIO_DRIVER=dummy HOME="$dir" PSX_POGUE_DATA="$dir/data" PSX_POGUE_SCRIPT="$dir/script" \
+        timeout --foreground -k 5 $((${LIMIT:-60} * slower)) "$program" launch "$path" --windowed "$@" > "$dir/out" 2> "$dir/err"
     echo $? > "$dir/status"
 }
 cable() { # COMMANDS here, then with `there` on the other computer
@@ -391,8 +391,16 @@ one_by_one() { [ "$slower" = 1 ] || wait; } # an emulated processor has no time 
 # nor for drawing, as every picture of a linked game is shown: the logs and the ends count there
 [ "$slower" = 1 ] || { export LP_NO_RAST=true; echo "the pictures of linked games aren't looked at"; }
 export PSX_POGUE_SLOWER=$((slower > 12 ? 12 : slower))
-export -f one; export model work program slower LAN_TEST_TAILSCALE=/nonexistent
-disc="cable/Cable Test (Europe).cue"; export disc
+stop() { local each; for each; do pkill -TERM -P "$each" timeout || stop $(pgrep -P "$each"); done; } # what `one` started, by its shell
+ready() { local each; for each; do until grep -qs "UDP port" "$work/$each/data/log.txt" || [ -e "$work/$each/status" ]; do sleep 0.1; done; done; } # or ended
+soon() { # NAME: whether NAME-1 and NAME-2 have found each other within 30 seconds, from when both are there
+    local i; ready "$1-1" "$1-2"
+    for ((i = 0; i < 300 * slower; i++)); do
+        grep -qs "link cable: to" "$work/$1-1/data/log.txt" && grep -qs "link cable: to" "$work/$1-2/data/log.txt" && { touch "$work/$1-soon"; break; }; sleep 0.1
+    done
+}
+export -f one stop ready soon; export model work program slower LAN_TEST_TAILSCALE=/nonexistent
+disc="cable/Cable Test (Europe).cue" another="cable/Another Test (Europe).cue"; export disc another
 { passed=0 failed=0
 if ! unshare --map-current-user --keep-caps -mn true 2> /dev/null; then echo "no network namespaces here: the link cable isn't tested"
 else
@@ -471,6 +479,28 @@ $meets
 400 shot @3.png
 500 quit"; wait $a' &
 one_by_one
+# two copies started together on each of two computers, and one more by itself: each pair keeps to itself, also when the first of each
+# are there long before the second, and when one of a pair has gone
+if command -v xvfb-run > /dev/null; then
+    # with `one` in it, as xvfb-run's shell doesn't pass functions on
+    export pairs="$(declare -f one)"'
+    export DRIVER=x11 POGUE_WINDOW_PARENT=$(python3 -Ic "
+import ctypes as c
+x = c.CDLL(\"libX11.so.6\"); x.XOpenDisplay.restype = c.c_void_p; x.XDefaultRootWindow.argtypes = [c.c_void_p]; x.XDefaultRootWindow.restype = c.c_ulong
+print(x.XDefaultRootWindow(x.XOpenDisplay(None)))")
+    one pair-$0-1 "$disc" --set renderer=software <<< "fast on
+3 linked
+60 alone
+800 quit" & a=$!
+    sleep $((3 * PSX_POGUE_SLOWER)); one pair-$0-2 "$disc" --set renderer=software <<< "fast on
+3 linked
+200 quit"; wait $a'
+    cable 'one pair-none "$disc" --set renderer=software <<< "fast on
+999999 quit" & c=$!
+    setsid xvfb-run -a bash -c "$pairs" here & a=$!
+    there "setsid xvfb-run -a bash -c \"\$pairs\" there"; wait $a; stop $c; wait $c' &
+one_by_one
+fi
 # what comes from strangers does nothing
 cable 'python3 -I tests/stranger.py $((40 * slower)) > $work/stranger & s=$!
     for n in 1 2; do one "hostile-$n" "$disc" --set renderer=software <<< "$meets
@@ -500,6 +530,29 @@ one_by_one
     there "one near-2 \"\$disc\" --set renderer=software --set lan_peers=10.66.0.1 <<< \"\$meets
 210 quit\""; wait $a' &
 one_by_one
+    # another game has the first port on both computers. By turns the second one is reached after 40 seconds, which is too late
+    cable "$tunnels"'; export LAN_TEST_INTERFACES=vpn
+    export LIMIT=150; one first-1 "$another" <<< "999999 quit" & a=$!
+    there "one first-2 \"\$another\" <<< \"999999 quit\"" & b=$!
+    ready first-1 first-2
+    LIMIT=60; one second-1 "$disc" --set renderer=software <<< "$meets
+210 quit" & c=$!
+    there "one second-2 \"\$disc\" --set renderer=software <<< \"\$meets
+210 quit\"" & d=$!
+    soon second; wait $c $d; stop $a $b; wait $a $b' &
+one_by_one
+    # a game that has ended had the first port on both: each is alone at the second one
+    cable "$tunnels"'; export LAN_TEST_INTERFACES=vpn LIMIT=150
+    for n in 1 2; do
+        [ $n = 1 ] && at=eval || at=there
+        $at "one gone-$n \"\$another\" <<< \"999999 quit\"" & gone=$!
+        ready gone-$n
+        $at "one left-$n \"\$disc\" --set renderer=software <<< \"\$meets
+210 quit\"" & left="$left $!"
+        ready left-$n
+        stop $gone; wait $gone
+    done; soon left; wait $left' &
+one_by_one
 fi
 wait
 for name in stays leaves follows survives named called far-1 far-2 three-1 three-2 three-3 other off own-1 own-2 hostile-1 hostile-2 waiting ends-1 ends-2; do ended $name 0; done
@@ -511,6 +564,25 @@ if command -v wg > /dev/null; then
         ended $name 0; sees $name/1 green
         grep "link cable: \(to\|now by\) " "$work/$name/data/log.txt" | tail -n 1 | grep -q " 10\.9\.0\." && ok || bad "$name: not by the nearest way"
     done
+    for name in second-1 second-2; do ended $name 0; sees $name/1 green; done
+    grep -q "UDP port 45381" "$work/second-1/data/log.txt" && grep -q "UDP port 45381" "$work/second-2/data/log.txt" && ok || bad "second: not the second ports"
+    for name in left-1 left-2; do
+        ended $name 0; sees $name/1 green; grep -q "UDP port 45381" "$work/$name/data/log.txt" && ok || bad "$name: not the second port"
+    done
+    for name in second left; do [ -e "$work/$name-soon" ] && ok || bad "$name: found late, or not at all"; done
+    # those have each other
+    for name in first-1 first-2; do grep "link cable: to" "$work/$name/data/log.txt" | grep -qv "port 45380" && bad "$name: with another game" || ok; done
+fi
+if command -v xvfb-run > /dev/null; then
+    for side in here there; do
+        address=10.9.0.1; [ $side = here ] || address=10.9.0.2
+        for n in 1 2; do
+            [ -e "$work/pair-$side-$n/data/log.txt" ] || { bad "pair-$side-$n: never started"; continue; }
+            ended pair-$side-$n 0; [ "$(grep -c "link cable: in" "$work/pair-$side-$n/data/log.txt")" = 1 ] && ok || bad "pair-$side-$n: not in once"
+            sed -n "s/.*link cable: to \(.*\), port.*/\1/p" "$work/pair-$side-$n/data/log.txt" | grep -vqE "^(127\.0\.0\.1|${address//./\\.})$" && bad "pair-$side-$n: with the other computer" || ok
+        done
+    done
+    without pair-none "link cable: in"
 fi
 for name in stays leaves follows survives crashes named called far-1 far-2 hostile-1 hostile-2 ends-1 ends-2; do sees $name/1 green; done
 for name in far-1/2 far-2/2 hostile-1/2 hostile-2/2 stays/3 stays/5; do sees $name green; done
@@ -518,7 +590,8 @@ for name in own-1/1 own-1/2 own-1/3 own-2/1 own-2/2; do sees $name green; done; 
 sees stays/2 blue; sees stays/4 yellow; sees survives/2 yellow; sees other/1 yellow; sees off/1 yellow
 [ "$(grep -c "link cable: in" "$work/stays/data/log.txt")" = 2 ] && ok || bad "stays: not in twice"
 log stays "state 1: not loaded while the link cable is in"
-if [ "$slower" != 1 ]; then [ "$(grep -l "link cable: in" "$work"/three-?/data/log.txt | wc -l)" = 2 ] && ok || bad "three: not two of them linked"
+if [ "$slower" != 1 ]; then # (the third may have its turn, once the first of them has ended)
+    [ "$(grep -l "link cable: in" "$work"/three-?/data/log.txt | wc -l)" -ge 2 ] && ok || bad "three: not two of them linked"
 else # they don't start at the same moment, so two are linked in one of the pictures at least
     three=$(for n in 1 2 3; do for each in 1 2 3; do paint three-$n/$each; done | sort -u | head -n 1; done | sort | tr '\n' ,)
     [ "$three" = green,green,yellow, ] && ok || bad "three: $three"

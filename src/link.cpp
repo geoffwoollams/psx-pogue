@@ -7,6 +7,7 @@
 #include "net.h"
 #include "settings.h"
 #include "twin.h"
+#include "video.h"
 #include "watch.h"
 
 #include "core/cpu_code_cache.h"
@@ -15,6 +16,7 @@
 #include <arpa/inet.h>
 #include <miniz.h>
 #include <sys/random.h>
+#include <unistd.h>
 #include <xxhash.h>
 
 #include <algorithm>
@@ -22,6 +24,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <future>
 #include <map>
 
@@ -31,7 +34,7 @@ namespace {
 
 // Two that don't have the same number here don't see each other. It goes up with every change to the messages, and with
 // every change to how the console is emulated, as both computers have to do exactly the same
-constexpr uint16_t VERSION = 1;
+constexpr uint16_t VERSION = 2;
 constexpr uint64_t MARK = 0x4B4E494C58535021; // "!PSXLINK"
 
 constexpr uint64_t CALL_EVERY = 250, TELL_EVERY = 40; // milliseconds: to everyone, and to the other one
@@ -173,6 +176,19 @@ Settings MySettings()
   return mine;
 }
 
+// Copies started together, for the parts of one screen, are for each other alone: nobody else on the network comes between
+// them. They are in one group of processes. 0: a copy by itself
+uint64_t Together()
+{
+  static const uint64_t together = [] {
+    if (!video::Inside()) return uint64_t(0);
+    std::string computer;
+    std::getline(std::ifstream("/proc/sys/kernel/random/boot_id"), computer);
+    return std::max<uint64_t>(XXH64(computer.data(), computer.size(), uint64_t(getpgrp())), 1);
+  }();
+  return together;
+}
+
 uint64_t MyDisc()
 {
   const int disc = core::CurrentDisc();
@@ -208,6 +224,7 @@ net::Writer StateMessage(uint64_t to)
   net::Writer message = Message(Kind::State, to);
   message.Put(MyDisc()).Put(mine.flags).Put(mine.players).Put(mine.others).Put(s_other.id).Put(s_stage).Put(s_may_call ? g_sio.GetLines() : uint8_t(0)).Put(s_number);
   message.Put(s_mine_packed.size).Put(s_mine_packed.whole).Put(s_mine_packed.sum).Put(uint8_t(s_mine_packed.tray_open));
+  message.Put(Together());
   return message;
 }
 
@@ -291,14 +308,17 @@ void TakeState(net::Reader& message, uint64_t from, bool proven, const net::Addr
   other.packed.whole = message.Get<uint32_t>();
   other.packed.sum = message.Get<uint64_t>();
   other.packed.tray_open = message.Get<uint8_t>() != 0;
+  const uint64_t together = message.Get<uint64_t>();
   if (!message.Good() || other.stage > Stage::Running || !other.settings.players || other.settings.players > Pads::PORTS) return;
 
   if (s_stage == Stage::Searching)
   {
-    if (DiscWith(other.disc) < 0 || other.settings.others != MySettings().others)
+    const bool same = DiscWith(other.disc) >= 0 && other.settings.others == MySettings().others;
+    if (!same || together != Together())
     {
       if (s_unfit.size() < 64 && s_unfit.emplace(from, true).second)
-        Log("link cable: %s plays another game, or with other settings", AddressText(at));
+        Log("link cable: %s %s", AddressText(at),
+            !same ? "plays another game, or with other settings" : together ? "was started together with another copy" : "isn't the one started together with this copy");
       return;
     }
     if (s_others.size() < 64 || s_others.count(from))

@@ -78,7 +78,6 @@ void Send(const Address& to, const std::vector<uint8_t>& message)
 
 void SendToAll(const std::vector<uint8_t>& message)
 {
-  const auto send = [](void* user, const sockaddr_in* to) { Send(*to, *static_cast<const std::vector<uint8_t>*>(user)); };
   const auto send_each = [](void* user, const sockaddr_in* to) {
     Address at = *to;
     for (int i = 0; i < PORTS; ++i) at.sin_port = htons(uint16_t(FIRST_PORT + i)), Send(at, *static_cast<const std::vector<uint8_t>*>(user));
@@ -86,9 +85,17 @@ void SendToAll(const std::vector<uint8_t>& message)
   void* const what = const_cast<std::vector<uint8_t>*>(&message);
   for (int i = 0; i < PORTS; ++i)
     if (FIRST_PORT + i != s_port) Send(To(INADDR_LOOPBACK, uint16_t(FIRST_PORT + i)), message);
-  // Broadcasts are lost easily, so they go out every time; the rest at its own pace
+  // Broadcasts are lost easily, so they go out every time; the rest at its own pace. In a large network without them that is
+  // each computer's first port, and the others by turns, which takes a minute. The second copy on a computer, or one that is
+  // left there when the first has ended, is to be found as soon as the first
+  const auto greet = [](void* user, const sockaddr_in* to) {
+    Address at = *to;
+    const auto& what = *static_cast<const std::vector<uint8_t>*>(user);
+    Send(at, what);
+    if (ntohs(at.sin_port) == FIRST_PORT) at.sin_port = htons(FIRST_PORT + 1), Send(at, what);
+  };
   peers_broadcast(send_each, what);
-  peers_greet(false, send, what);
+  peers_greet(false, greet, what);
 }
 
 int Nearness(const Address& at) { return peers_here(at.sin_addr.s_addr) ? 2 : peers_in_broadcast(at.sin_addr.s_addr) ? 1 : 0; }
