@@ -11,7 +11,9 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <future>
+#include <limits>
 
 namespace pogue::cards {
 
@@ -19,13 +21,15 @@ namespace {
 
 using Data = MemoryCardImage::DataArray;
 constexpr int QUIET = 30; // frames without a write: the game is done, half a second after
+constexpr int AGAIN = 600; // frames until a card that couldn't be written is tried again
 
 struct Card
 {
   bool used = false;
   std::string path, draft;
   Data seen, written; // as of the last look, and in the file
-  int quiet = 0;
+  int quiet = 0, wait = 0;
+  bool changed = false; // since the last write began, or that one failed
   std::future<bool> writing;
   Data being_written;
 };
@@ -34,7 +38,7 @@ Card s_cards[2];
 fs::path s_folder;
 int s_lock = -1;
 bool s_flushing;
-std::atomic<bool> s_hang;
+std::atomic<time_t> s_hang; // until then
 
 MemoryCard* InConsole(int slot) { return g_pad.GetMemoryCard(uint32_t(slot)); }
 
@@ -56,7 +60,7 @@ void Write(Card& card, const Data& data)
   Finish(card);
   card.being_written = data;
   card.writing = std::async(std::launch::async, [&card] {
-    while (s_hang) sleep(1);
+    while (time(nullptr) < s_hang) usleep(100'000);
     return WriteFile(card.path, card.being_written.data(), card.being_written.size());
   });
 }
@@ -107,15 +111,22 @@ void Update()
   {
     Card& card = s_cards[slot];
     if (!card.used) continue;
-    if (card.writing.valid() && card.writing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) Finish(card);
+    if (card.writing.valid() && card.writing.wait_for(std::chrono::seconds(0)) == std::future_status::ready && !Finish(card))
+      card.changed = true, card.wait = AGAIN;
     const Data& now = InConsole(slot)->GetData();
     if (now != card.seen)
     {
       card.seen = now;
       card.quiet = 0;
+      card.changed = true;
+      card.wait = 0;
     }
-    else if (card.quiet <= QUIET && ++card.quiet == QUIET && !card.writing.valid() && card.seen != card.written)
-      Write(card, card.seen);
+    else if (card.quiet < QUIET) ++card.quiet;
+    if (card.wait > 0) --card.wait;
+    // A game can save again while a slow disk still has the last one
+    if (!card.changed || card.quiet < QUIET || card.wait || card.writing.valid()) continue;
+    card.changed = false;
+    if (card.seen != card.written) Write(card, card.seen);
   }
 }
 
@@ -131,7 +142,9 @@ bool Flush()
     card.seen = InConsole(slot)->GetData();
     if (card.seen == card.written) continue;
     Write(card, card.seen);
-    good = Finish(card) && good;
+    if (Finish(card)) continue;
+    good = false;
+    card.changed = true, card.wait = AGAIN;
   }
   s_flushing = false;
   return good;
@@ -181,6 +194,6 @@ void Change()
   InConsole(0)->GetData()[MemoryCardImage::DATA_SIZE - 1] ^= 0xFF;
 }
 
-void Hang() { s_hang = true; }
+void Hang(int seconds) { s_hang = seconds ? time(nullptr) + seconds : std::numeric_limits<time_t>::max(); }
 
 } // namespace pogue::cards

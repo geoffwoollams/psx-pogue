@@ -472,7 +472,7 @@ void DoScript(const std::vector<std::string>& words)
   else if (what == "hang")
   {
     if (value == "sound") audio::Hang(), Log("hang: sound");
-    else if (value == "disk") cards::Hang(), Log("hang: disk");
+    else if (value == "disk") cards::Hang(words.size() > 2 ? std::atoi(words[2].c_str()) : 0), Log("hang: disk");
     else s_hang = value, s_hang_seconds = words.size() > 2 ? std::atoi(words[2].c_str()) : 0;
   }
   else if (what == "later" && words.size() > 2) DoLater(words[2], std::atof(value.c_str()));

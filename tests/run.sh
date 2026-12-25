@@ -207,6 +207,27 @@ play broken "$game" 0 <<< "fast on
 601 quit"
 [ -f "$work/broken/data/cards/SLES-99901/card1.mcd.damaged" ] && ok || bad "a broken card is kept"
 read -r red _ blue <<< "$(colour "$work/broken/1.png")"; [ "$red" -gt 240 ] && [ "$blue" -lt 60 ] && ok || bad "the game goes on after a broken state"
+# A card is written while the game goes on, also what is saved while a slow disk still has the last one, and again after a disk that
+# couldn't. The game is killed then, so that nothing else has written it: kept NAME LAST-BYTE < SCRIPT
+kept() {
+    local dir=$work/$1 card=$work/$1/data/cards/SLES-99901/card1.mcd got; mkdir -p "$dir"; cat > "$dir/script"
+    [ $1 = no-room ] && mkdir -p "$card.new"
+    env LP_NO_RAST=true SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME="$dir" PSX_POGUE_DATA="$dir/data" \
+        PSX_POGUE_SCRIPT="$dir/script" "$program" launch "$game" --windowed > "$dir/out" 2> "$dir/err" &
+    local pid=$!
+    for ((i = 0; i < 600 * slower; i++)); do
+        [ $1 = no-room ] && grep -qs "can't be written" "$dir/data/log.txt" && rmdir "$card.new" 2> /dev/null
+        got=$(tail -c 1 "$card" 2> /dev/null | od -An -tx1); [ "$got" = " $2" ] && break; sleep 0.05
+    done
+    kill -KILL $pid; wait $pid 2> /dev/null
+    [ "$got" = " $2" ] && ok || bad "$1: the card ends with $got, not $2"
+}
+kept slow-disk ff <<< "fast on
+40 hang disk 3
+50 card
+100 card"
+kept no-room 00 <<< "fast on
+50 card"
 echo "$passed $failed" > "$work/3.count"; } > "$work/3.log" 2>&1 &
 
 # The main thread gets stuck, and the game is told to end: it has to be gone in MOST milliseconds, counted from the signal, or

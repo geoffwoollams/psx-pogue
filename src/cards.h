@@ -21,8 +21,8 @@ void WriteInCrash();
 // What keeps the folder this program's
 int LockFile();
 
-// For tests: a byte of the first card is another, as when a game saves; and a disk that no longer answers
+// For tests: a byte of the first card is another, as when a game saves; and a disk that no longer answers, or not for some seconds
 void Change();
-void Hang();
+void Hang(int seconds);
 
 } // namespace pogue::cards
