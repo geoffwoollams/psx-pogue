@@ -40,10 +40,10 @@ bool Open(const std::string& peers)
   const int on = 1, fragments = IP_PMTUDISC_DONT, space = 1 << 20, quick = 0xB8, first = 6;
   setsockopt(s_socket, SOL_SOCKET, SO_BROADCAST, &on, sizeof on);
   setsockopt(s_socket, SOL_SOCKET, SO_RCVBUF, &space, sizeof space);
-  setsockopt(s_socket, SOL_SOCKET, SO_PRIORITY, &first, sizeof first);
   // A way with smaller packets may cut it up, and Wi-Fi sends it ahead of what can wait
   setsockopt(s_socket, IPPROTO_IP, IP_MTU_DISCOVER, &fragments, sizeof fragments);
   setsockopt(s_socket, IPPROTO_IP, IP_TOS, &quick, sizeof quick);
+  setsockopt(s_socket, SOL_SOCKET, SO_PRIORITY, &first, sizeof first); // after that, which sets another
   s_port = 0;
   for (int i = 0; i < PORTS && !s_port; ++i)
   {
