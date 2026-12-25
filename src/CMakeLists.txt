@@ -33,7 +33,7 @@ add_subdirectory(${SWANSTATION}/src/core swan/core)
 set(libretro ${SWANSTATION}/src/libretro)
 add_library(swan-libretro STATIC ${libretro}/libretro_audio_stream.cpp ${libretro}/libretro_game_settings.cpp
   ${libretro}/libretro_host_display.cpp ${libretro}/libretro_host_interface.cpp ${libretro}/libretro_settings_interface.cpp)
-target_link_libraries(swan-libretro PUBLIC core common glad vulkan-loader libretro-common)
+target_link_libraries(swan-libretro PUBLIC core common glad libretro-common)
 
 # ---- the menu and the title bar
 set(POGUE_OVERLAY_DEMO OFF)

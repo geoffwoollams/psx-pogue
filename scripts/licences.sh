@@ -44,7 +44,6 @@ show "vixl (only in the program for ARM64): LICENCE" < $dep/vixl/LICENCE
 sed -n '/^This software is available under 2 licenses/,$p' $dep/stb/include/stb_image.h | show "stb: stb_image.h, stb_image_resize.h"
 { echo "glad.c, glad.h: made by glad (https://glad.dav1d.de), in the public domain"; comment $dep/glad/include/khrplatform.h; } |
     show "glad: glad.c, khrplatform.h"
-comment $dep/vulkan-loader/include/vulkan/vulkan.h | show "Vulkan headers: vulkan.h"
 comment $dep/libretro-common/include/libretro.h | show "libretro-common: libretro.h (and the same in its other files)"
 scripts/sdl-licences.sh upstream/SDL3
 show "pogue-overlay: THIRD-PARTY.md" < upstream/pogue-overlay/THIRD-PARTY.md
@@ -53,7 +52,7 @@ show "pogue-overlay: NOTICE" < upstream/pogue-overlay/NOTICE
 show "libstdc++: copyright" < "$work/libstdc++"
 
 # everything that went into the build is shown above
-known=' glad libchdr libretro-common openbios stb vixl vulkan-loader xbyak xxhash lzma-25.01 miniz-3.1.1 zstd-1.5.7 '
+known=' glad libchdr libretro-common openbios stb vixl xbyak xxhash lzma-25.01 miniz-3.1.1 zstd-1.5.7 '
 used=$(grep -oP 'swanstation/dep/(libchdr/deps/)?\K[^/ ]+(?=/)' "$work/deps" | sort -u | grep -vx deps)
 [ -n "$used" ]
 for d in $used; do [[ $known == *" $d "* ]] || { echo "no licence listed for $d" >&2; exit 1; }; done

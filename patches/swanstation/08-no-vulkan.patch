@@ -1,0 +1,133 @@
+Without the parts that draw with Vulkan: the window only ever has OpenGL. Where a setting asks for Vulkan, the game is drawn in
+software, as before.
+
+--- a/src/common/CMakeLists.txt
++++ b/src/common/CMakeLists.txt
+@@ -68,31 +68,13 @@
+   timer.cpp
+   timer.h
+   types.h
+-  vulkan/builders.cpp
+-  vulkan/builders.h
+-  vulkan/context.cpp
+-  vulkan/context.h
+-  vulkan/embedded_shaders.cpp
+-  vulkan/embedded_shaders.h
+-  vulkan/shader_cache.cpp
+-  vulkan/shader_cache.h
+-  vulkan/staging_buffer.cpp
+-  vulkan/staging_buffer.h
+-  vulkan/staging_texture.cpp
+-  vulkan/staging_texture.h
+-  vulkan/stream_buffer.cpp
+-  vulkan/stream_buffer.h
+-  vulkan/texture.cpp
+-  vulkan/texture.h
+-  vulkan/util.cpp
+-  vulkan/util.h
+   window_info.h
+ )
+ 
+ target_include_directories(common PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+ target_include_directories(common PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
+ target_include_directories(common PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../../dep/libretro-common/include")
+-target_link_libraries(common PRIVATE glad stb Threads::Threads chdr-static vulkan-loader miniz xxhash)
++target_link_libraries(common PRIVATE glad stb Threads::Threads chdr-static miniz xxhash)
+ target_compile_definitions(common PRIVATE -D__LIBRETRO__)
+ 
+ if(WIN32)
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -37,8 +37,6 @@
+     gpu_hw_opengl.h
+     gpu_hw_shadergen.cpp
+     gpu_hw_shadergen.h
+-    gpu_hw_vulkan.cpp
+-    gpu_hw_vulkan.h
+     gpu_sw.cpp
+     gpu_sw.h
+     gpu_sw_backend.cpp
+@@ -114,7 +112,7 @@
+ 
+ target_include_directories(core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+ target_include_directories(core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
+-target_link_libraries(core PUBLIC Threads::Threads common miniz libretro-common vulkan-loader)
++target_link_libraries(core PUBLIC Threads::Threads common miniz libretro-common)
+ target_link_libraries(core PRIVATE glad openbios stb xxhash)
+ 
+ if(WIN32)
+--- a/src/core/system.cpp
++++ b/src/core/system.cpp
+@@ -806,10 +806,6 @@
+       g_gpu = GPU::CreateHardwareOpenGLRenderer();
+       break;
+ 
+-    case GPURenderer::HardwareVulkan:
+-      g_gpu = GPU::CreateHardwareVulkanRenderer();
+-      break;
+-
+ #ifdef _WIN32
+     case GPURenderer::HardwareD3D11:
+       g_gpu = GPU::CreateHardwareD3D11Renderer();
+--- a/src/libretro/libretro_host_interface.cpp
++++ b/src/libretro/libretro_host_interface.cpp
+@@ -24,7 +24,6 @@
+ #include "libretro_host_display.h"
+ #include "core/gpu_hw_opengl.h"
+ #include "libretro_settings_interface.h"
+-#include "core/gpu_hw_vulkan.h"
+ #include "version.h"
+ #include <array>
+ #include <cstring>
+@@ -2139,9 +2138,6 @@
+     case RETRO_HW_CONTEXT_OPENGLES_VERSION:
+       return GPURenderer::HardwareOpenGL;
+ 
+-    case RETRO_HW_CONTEXT_VULKAN:
+-      return GPURenderer::HardwareVulkan;
+-
+ #ifdef WIN32
+     case RETRO_HW_CONTEXT_D3D11:
+       return GPURenderer::HardwareD3D11;
+@@ -2164,9 +2160,6 @@
+     case HostDisplay::RenderAPI::OpenGLES:
+       return GPURenderer::HardwareOpenGL;
+ 
+-    case HostDisplay::RenderAPI::Vulkan:
+-      return GPURenderer::HardwareVulkan;
+-
+ #ifdef WIN32
+     case HostDisplay::RenderAPI::D3D11:
+       return GPURenderer::HardwareD3D11;
+@@ -2225,10 +2218,6 @@
+ #endif
+ #endif
+ 
+-    case GPURenderer::HardwareVulkan:
+-      m_hw_render_callback_valid = LibretroVulkanHostDisplay::RequestHardwareRendererContext(&m_hw_render_callback);
+-      break;
+-
+     case GPURenderer::HardwareOpenGL:
+     {
+       const bool prefer_gles =
+@@ -2296,10 +2285,6 @@
+         display = std::make_unique<LibretroOpenGLHostDisplay>();
+         break;
+ 
+-      case GPURenderer::HardwareVulkan:
+-        display = std::make_unique<LibretroVulkanHostDisplay>();
+-        break;
+-
+ #ifdef WIN32
+       case GPURenderer::HardwareD3D11:
+         display = std::make_unique<LibretroD3D11HostDisplay>();
+--- a/dep/CMakeLists.txt
++++ b/dep/CMakeLists.txt
+@@ -2,7 +2,6 @@
+ add_subdirectory(stb)
+ add_subdirectory(libchdr EXCLUDE_FROM_ALL)
+ add_subdirectory(xxhash)
+-add_subdirectory(vulkan-loader)
+ add_subdirectory(libretro-common)
+ add_subdirectory(openbios)
+ 
