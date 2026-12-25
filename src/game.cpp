@@ -397,7 +397,30 @@ void Pace()
   // Held up for long: go on from here rather than hurry after it
   if (now > r.due + 4 * period) r.due = now;
   if (r.vsync) return;
-  if (now < r.due) SDL_DelayPrecise(r.due - now);
+  // SDL's exact wait wakes up every millisecond, so it only gets the last of them
+  constexpr uint64_t EXACT = 2'000'000;
+  if (now + EXACT < r.due)
+  {
+    const uint64_t most = r.due - now - EXACT;
+    const timespec time{time_t(most / SECOND), long(most % SECOND)};
+    nanosleep(&time, nullptr); // a signal may cut it short
+  }
+  if (const uint64_t late = SDL_GetTicksNS(); late < r.due) SDL_DelayPrecise(r.due - late);
+}
+
+// While nothing moves but the menu. With a controller open SDL would look for events every millisecond
+bool WaitForEvent(SDL_Event* event, int milliseconds)
+{
+  constexpr uint64_t LOOK_EVERY = 8;
+  if (!SDL_HasGamepad()) return SDL_WaitEventTimeout(event, milliseconds);
+  const uint64_t until = SDL_GetTicks() + uint64_t(milliseconds);
+  while (!SDL_PollEvent(event))
+  {
+    const uint64_t now = SDL_GetTicks();
+    if (now >= until || watch::Ending()) return false;
+    SDL_Delay(Uint32(std::min(until - now, LOOK_EVERY)));
+  }
+  return true;
 }
 
 void MeasurePace()
@@ -574,7 +597,7 @@ void Loop()
     {
       // Nothing moves but the menu
       const int32_t change = pogue_overlay_next_change(r.overlay);
-      if (SDL_WaitEventTimeout(&event, script::Active() ? 15 : change < 0 ? 100 : std::clamp(change, 8, 100))) DoEvent(event);
+      if (WaitForEvent(&event, script::Active() ? 15 : change < 0 ? 100 : std::clamp(change, 8, 100))) DoEvent(event);
     }
     while (SDL_PollEvent(&event)) DoEvent(event);
     pogue_overlay_sdl3_update(r.helper);
