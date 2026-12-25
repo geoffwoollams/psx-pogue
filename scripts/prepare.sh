@@ -1,12 +1,12 @@
 #!/bin/bash
-# Lay copies of upstream/swanstation and upstream/openbios into build/, with patches/ over them. Changes made there are lost.
+# Lay copies of upstream/swanstation, upstream/openbios and upstream/SDL3 into build/, with patches/ over them. Changes made there are lost.
 # scripts/build.sh does this if there are no copies yet, or patches/ or upstream.txt changed since.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
 new=$(mktemp -d "$PWD/build/prepare.XXXXXX")
 trap 'rm -rf "${new:?}"' EXIT
-for name in swanstation openbios; do
+for name in swanstation openbios SDL3; do
     cp -r "upstream/$name" "$new/"
     for p in patches/"$name"/*.patch; do
         echo "== $p"

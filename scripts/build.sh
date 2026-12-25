@@ -15,6 +15,7 @@ for option; do
 done
 jobs=${JOBS:-$(nproc)}
 commit() { awk -v name="$1" '$1 == name {print $3}' upstream.txt; }
+sdl3=$(commit SDL3)-$(cat patches/SDL3/*.patch | sha256sum | cut -c1-12)
 swanstation=$(commit swanstation)
 version=$(cat VERSION 2>/dev/null || git describe --tags --always --dirty 2>/dev/null || echo dev)
 [ -e build/prepared ] && [ -z "$(find patches upstream.txt -newer build/prepared)" ] || scripts/prepare.sh
@@ -36,9 +37,9 @@ inside() { # IMAGE COMMANDS
 }
 for machine in $machines; do
     if [ "$machine" = x86_64 ]; then
-        name=psx-pogue-build out=build/$folder sdl=build/sdl-$(commit SDL3) program=dist/psx-pogue tool= more= overlay= cpu=x64
+        name=psx-pogue-build out=build/$folder sdl=build/sdl-$sdl3 program=dist/psx-pogue tool= more= overlay= cpu=x64
     else
-        name=psx-pogue-build-aarch64 out=build/$folder-aarch64 sdl=build/sdl-aarch64-$(commit SDL3) program=dist/aarch64/psx-pogue
+        name=psx-pogue-build-aarch64 out=build/$folder-aarch64 sdl=build/sdl-aarch64-$sdl3 program=dist/aarch64/psx-pogue
         tool=aarch64-linux-gnu- more="-DCMAKE_TOOLCHAIN_FILE=$PWD/docker/aarch64/toolchain.cmake" cpu=aarch64
         # cargo keeps what is for another machine somewhere else than pogue-overlay's CMakeLists.txt looks
         overlay=$PWD/$out/cargo/aarch64-unknown-linux-gnu/release/libpogue_overlay.a
@@ -54,7 +55,7 @@ for machine in $machines; do
     python3 scripts/embed.py build/openbios/openbios/openbios.bin build/swanstation/dep/openbios/openbios.bin.h
     # SDL3, linked in. It opens the desktop's libraries (Wayland, X11, PipeWire...) as it needs them
     if [ ! -e $sdl/done ]; then
-        { cmake -S upstream/SDL3 -B $sdl/build -G Ninja \$flags -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
+        { cmake -S build/SDL3 -B $sdl/build -G Ninja \$flags -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
             -DSDL_CAMERA=OFF -DSDL_GPU=OFF -DSDL_RENDER=OFF -DCMAKE_INSTALL_PREFIX=$PWD/$sdl &&
             nice ninja -j $jobs -C $sdl/build install && rm -r $sdl/build && touch $sdl/done; } > build/sdl.log 2>&1 || { tail -40 build/sdl.log; exit 1; }
     fi
@@ -62,7 +63,7 @@ for machine in $machines; do
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=${tool}gcc nice cargo build --locked --release --lib --target aarch64-unknown-linux-gnu \
             --manifest-path upstream/pogue-overlay/core/Cargo.toml --target-dir $PWD/$out/cargo
     fi
-    cmake -S src -B $out -G Ninja \$flags -DLTO=$lto -DCPU_ARCH=$cpu -DCMAKE_PREFIX_PATH=$PWD/$sdl -DPOGUE_OVERLAY_LIBRARY=$overlay \
+    cmake -S src -B $out -G Ninja \$flags -DLTO=$lto -DCPU_ARCH=$cpu -USDL3_DIR -DCMAKE_PREFIX_PATH=$PWD/$sdl -DPOGUE_OVERLAY_LIBRARY=$overlay \
         -DSWANSTATION=$PWD/build/swanstation -DSWANSTATION_VERSION=${swanstation:0:9} -DPOGUE_OVERLAY=$PWD/upstream/pogue-overlay \
         -DPSX_POGUE_VERSION=$version > $out/cmake.log 2>&1 || { tail -40 $out/cmake.log; exit 1; }
     nice ninja -j $jobs -C $out psx-pogue

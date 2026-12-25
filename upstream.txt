@@ -1,4 +1,4 @@
-# Whose source is in upstream/, which is built from as it is, with patches/ over copies of swanstation's and openbios's: a
+# Whose source is in upstream/, which is built from as it is, with patches/ over copies of swanstation's, openbios's and SDL3's: a
 # name, where from, and the commit. Under each is what was left out of it, in .gitignore's way of writing: what isn't
 # built. .git* is left out of all of them, as those files would steer this repository's git.
 # scripts/update-source.sh writes the folder from this file, and the commits here.
