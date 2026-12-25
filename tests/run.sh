@@ -26,9 +26,11 @@ json() { python3 -I -c 'import json, sys
 d = json.load(open(sys.argv[1]))
 print(eval(sys.argv[2]))' "$1" "$2" 2>&1 | tail -1; }
 info() { # PATH EXPRESSION EXPECTED
-    timeout $((30 * slower)) "$program" info "$work/discs/$1" > "$work/info.json" 2> /dev/null
+    timeout $((30 * slower)) "$program" info "$work/discs/$1" > "$work/info.json" 2> "$work/info.err"
     local got; got=$(json "$work/info.json" "$2")
     [ "$got" = "$3" ] && ok || bad "info $1: $2 is $got, not $3"
+    # what breaks the look at an image is no answer, though it is called damaged too
+    grep "came to nothing" "$work/info.err" && bad "info $1: it wasn't refused, but broke the look at it"
 }
 info "Test Game (Europe).cue" 'd[0]["name"], d[0]["serial"], d[0]["region"], len(d)' "('Test Game', 'SLES-99901', 'Europe', 1)"
 info "Test Game (Europe).bin" 'd[0]["id"]' SLES-99901
@@ -40,7 +42,7 @@ info "set/Two Discs (Europe) (Disc 2).cue" '[x.split("(")[-1] for x in d[0]["dis
 info list/both.m3u 'len(d[0]["discs"])' 2
 info odd/no-serial.cue 'd[0]["serial"] == "" and d[0]["id"].startswith("DISC-")' True
 for each in ps2.bin:ps2-disc ps2.cue:ps2-disc ps2.iso:ps2-disc ps2-plain.cue:ps2-disc ps2-plain.bin:ps2-disc flat.cue:unsupported-image flat.iso:unsupported-image other.bin:not-playstation other.cue:not-playstation \
-    cut.cue:damaged empty.bin:damaged noise.bin:not-playstation noise.chd:damaged noise.pbp:damaged no-bin.cue:damaged loop.m3u:damaged \
+    cut.cue:damaged empty.bin:damaged noise.bin:not-playstation noise.chd:damaged noise.pbp:damaged tracks.pbp:damaged names.pbp:damaged far.mds:damaged far.ecm:damaged no-bin.cue:damaged loop.m3u:damaged \
     text.txt:unsupported-image nothing-here.cue:missing; do
     info "odd/${each%:*}" 'd["error"]["code"]' "${each#*:}"
 done

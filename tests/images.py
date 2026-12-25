@@ -317,6 +317,16 @@ write("odd/empty.bin", b"")
 write("odd/noise.bin", bytes(i * 7919 >> 5 & 255 for i in range(2352 * 40)))
 write("odd/noise.chd", b"MComprHD" + bytes(i * 7919 >> 5 & 255 for i in range(5000)))
 write("odd/noise.pbp", b"\0PBP" + bytes(i * 7919 >> 5 & 255 for i in range(5000)))
+# a table of contents and a list of names that are too long, places outside of the file, a cue file without a place
+whole = bytearray(pbp(one))
+tracks, names = bytearray(whole), bytearray(whole)
+tracks[whole.index(b"PSISOIMG0000") + 0x800 + 10 + 7] = 0xFF
+names[0x28 + 16:0x28 + 20] = b"\xff" * 4
+write("odd/tracks.pbp", bytes(tracks))
+write("odd/names.pbp", bytes(names))
+write("odd/far.mds", b"MEDIA DESCRIPTOR".ljust(0x50, b"\0") + b"\xf0\xff\xff\xff" + bytes(64))
+write("odd/far.mdf", one)
+write("odd/far.ecm", b"ECM\0" + b"\xfd\xff\xff\x7f" + bytes(5000))
 write("odd/no-bin.cue", b'FILE "gone.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n')
 write("odd/loop.m3u", b"loop.m3u\n")
 write("odd/text.txt", b"hello")

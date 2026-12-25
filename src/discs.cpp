@@ -281,6 +281,11 @@ Contents ReadSafely(const fs::path& path)
       const ssize_t got = read(ends[0], part, sizeof part);
       if (got <= 0) break;
       all.append(part, size_t(got));
+      if (all.size() <= 1 << 16) continue;
+      // It isn't what is written above
+      all.clear();
+      kill(child, SIGKILL);
+      break;
     }
     if (all.empty() && waitpid(child, nullptr, WNOHANG) == 0) kill(child, SIGKILL);
     while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}
@@ -297,6 +302,7 @@ Contents ReadSafely(const fs::path& path)
     contents = {parts[1], parts[2], parts[3], parts[0]};
     contents.protection_missing = parts[4] == "1";
   }
+  else Log("error the look at %s came to nothing", path.c_str());
   return contents;
 }
 

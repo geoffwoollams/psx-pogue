@@ -1,0 +1,239 @@
+Damaged images are refused with an error. And a .pbp's
+block is unpacked once, not again for each of its sixteen sectors.
+
+--- a/src/common/cd_image_chd.cpp
++++ b/src/common/cd_image_chd.cpp
+@@ -211,7 +211,7 @@
+ 
+   const chd_header* header = chd_get_header(m_chd);
+   m_hunk_size = header->hunkbytes;
+-  if ((m_hunk_size % CHD_CD_SECTOR_DATA_SIZE) != 0)
++  if (m_hunk_size == 0 || (m_hunk_size % CHD_CD_SECTOR_DATA_SIZE) != 0)
+   {
+     Log_ErrorPrintf("Hunk size (%u) is not a multiple of %u", m_hunk_size, CHD_CD_SECTOR_DATA_SIZE);
+     if (error)
+@@ -231,7 +231,7 @@
+   int num_tracks = 0;
+   for (;;)
+   {
+-    char metadata_str[256];
++    char metadata_str[256] = {}; // what is in the file needn't have an end
+     char type_str[256];
+     char subtype_str[256];
+     char pgtype_str[256];
+@@ -239,7 +239,7 @@
+     uint32_t metadata_length;
+ 
+     int track_num = 0, frames = 0, pregap_frames = 0, postgap_frames = 0;
+-    err = chd_get_metadata(m_chd, CDROM_TRACK_METADATA2_TAG, num_tracks, metadata_str, sizeof(metadata_str),
++    err = chd_get_metadata(m_chd, CDROM_TRACK_METADATA2_TAG, num_tracks, metadata_str, sizeof(metadata_str) - 1,
+                            &metadata_length, nullptr, nullptr);
+     if (err == CHDERR_NONE)
+     {
+@@ -258,7 +258,7 @@
+     else
+     {
+       // try old version
+-      err = chd_get_metadata(m_chd, CDROM_TRACK_METADATA_TAG, num_tracks, metadata_str, sizeof(metadata_str),
++      err = chd_get_metadata(m_chd, CDROM_TRACK_METADATA_TAG, num_tracks, metadata_str, sizeof(metadata_str) - 1,
+                              &metadata_length, nullptr, nullptr);
+       if (err != CHDERR_NONE)
+       {
+--- a/src/common/cd_image_cue.cpp
++++ b/src/common/cd_image_cue.cpp
+@@ -197,7 +197,7 @@
+       // not specified. If this is an audio CD (likely when track 1 is not data), we don't add these pregaps, and rely
+       // on the cuesheet. If we did add them, it causes issues in some games (e.g. Dancing Stage featuring DREAMS COME
+       // TRUE).
+-      const bool is_multi_track_bin = (track_num > 1 && track_file_index == m_indices[0].file_index);
++      const bool is_multi_track_bin = (track_num > 1 && !m_indices.empty() && track_file_index == m_indices[0].file_index);
+       const bool likely_audio_cd = (parser.GetTrack(1)->mode == TrackMode::Audio);
+ 
+       pregap_frames = track->zero_pregap.has_value() ? track->zero_pregap->ToLBA() : 0;
+--- a/src/common/cd_image_ecm.cpp
++++ b/src/common/cd_image_ecm.cpp
+@@ -353,7 +353,7 @@
+     while (bits & 0x80)
+     {
+       bits = reader.GetByte(file_offset);
+-      if (bits == EOF)
++      if (bits == EOF || shift >= 32)
+       {
+         Log_ErrorPrintf("Unexpected EOF after %zu chunks", m_data_map.size());
+         if (error)
+@@ -397,6 +397,8 @@
+           Log_ErrorPrintf("Out of file bounds after %zu chunks", m_data_map.size());
+           if (error)
+             error->SetFormattedMessage("Out of file bounds after %zu chunks", m_data_map.size());
++
++          return false;
+         }
+       }
+     }
+@@ -415,6 +417,8 @@
+           Log_ErrorPrintf("Out of file bounds after %zu chunks", m_data_map.size());
+           if (error)
+             error->SetFormattedMessage("Out of file bounds after %zu chunks", m_data_map.size());
++
++          return false;
+         }
+       }
+     }
+@@ -631,7 +635,10 @@
+   if (file_start < m_chunk_start || file_end > (m_chunk_start + m_chunk_buffer.size()))
+   {
+     if (!ReadChunks(file_start, RAW_SECTOR_SIZE))
++    {
++      m_chunk_buffer.clear(); // not all of it was read
+       return false;
++    }
+   }
+ 
+   const size_t chunk_offset = static_cast<size_t>(file_start - m_chunk_start);
+--- a/src/common/cd_image_mds.cpp
++++ b/src/common/cd_image_mds.cpp
+@@ -99,7 +99,7 @@
+ 
+   uint32_t session_offset;
+   std::memcpy(&session_offset, &mds[0x50], sizeof(session_offset));
+-  if ((session_offset + 24) > mds.size())
++  if (mds.size() < 24 || session_offset > mds.size() - 24)
+   {
+     Log_ErrorPrintf("Invalid session offset in '%s'", filename);
+     if (error)
+--- a/src/common/cd_image_pbp.cpp
++++ b/src/common/cd_image_pbp.cpp
+@@ -77,7 +77,7 @@
+   std::array<uint8_t, DECOMPRESSED_BLOCK_SIZE> m_decompressed_block;
+   std::vector<uint8_t> m_compressed_block;
+ 
+-  z_stream m_inflate_stream;
++  z_stream m_inflate_stream = {};
+ 
+   CDSubChannelReplacement m_sbi;
+ };
+@@ -166,6 +166,8 @@
+ bool CDImagePBP::LoadSFOIndexTable()
+ {
+   m_sfo_index_table.clear();
++  if (m_sfo_header.num_table_entries > 1024) // there are about ten
++    return false;
+   m_sfo_index_table.resize(m_sfo_header.num_table_entries);
+ 
+   if (FileSystem::FSeek64(m_file, m_pbp_header.param_sfo_offset + sizeof(m_sfo_header), SEEK_SET) != 0)
+@@ -216,6 +218,11 @@
+     }
+     else if (m_sfo_index_table[i].data_type == 0x0204) // null-terminated UTF-8 character string
+     {
++      if (m_sfo_index_table[i].data_size == 0 || m_sfo_index_table[i].data_size > 65536)
++      {
++        Log_ErrorPrintf("Invalid string size for SFO table entry %zu", i);
++        return false;
++      }
+       std::vector<char> data_cstr(m_sfo_index_table[i].data_size);
+       if (rfgets(data_cstr.data(), static_cast<int>(data_cstr.size() * sizeof(char)), m_file) == nullptr)
+       {
+@@ -537,7 +544,7 @@
+   const LBA sectors_on_file =
+     Position::FromBCD(m_toc[2].userdata_start.m, m_toc[2].userdata_start.s, m_toc[2].userdata_start.f).ToLBA();
+ 
+-  if (first_track != 1 || last_track < first_track)
++  if (first_track != 1 || last_track < first_track || last_track > TOC_NUM_ENTRIES - 3)
+   {
+     Log_ErrorPrint("Invalid starting track number or track count");
+     return false;
+@@ -698,6 +705,7 @@
+ 
+ bool CDImagePBP::InitDecompressionStream()
+ {
++  inflateEnd(&m_inflate_stream); // of the disc before
+   m_inflate_stream = {};
+   m_inflate_stream.next_in = Z_NULL;
+   m_inflate_stream.avail_in = 0;
+@@ -759,9 +767,14 @@
+ 
+ bool CDImagePBP::ReadSectorFromIndex(void* buffer, const Index& index, LBA lba_in_index)
+ {
+-  const uint32_t offset_in_file = static_cast<uint32_t>(index.file_offset) + (lba_in_index * index.file_sector_size);
+-  const uint32_t offset_in_block = offset_in_file % DECOMPRESSED_BLOCK_SIZE;
+-  const uint32_t requested_block = offset_in_file / DECOMPRESSED_BLOCK_SIZE;
++  const uint64_t offset_in_file = index.file_offset + (static_cast<uint64_t>(lba_in_index) * index.file_sector_size);
++  const uint32_t offset_in_block = static_cast<uint32_t>(offset_in_file % DECOMPRESSED_BLOCK_SIZE);
++  if (offset_in_file / DECOMPRESSED_BLOCK_SIZE >= BLOCK_TABLE_NUM_ENTRIES || offset_in_block > DECOMPRESSED_BLOCK_SIZE - RAW_SECTOR_SIZE)
++  {
++    Log_ErrorPrint("Sector outside of the image requested");
++    return false;
++  }
++  const uint32_t requested_block = static_cast<uint32_t>(offset_in_file / DECOMPRESSED_BLOCK_SIZE);
+ 
+   BlockInfo& bi = m_blockinfo_table[requested_block];
+ 
+@@ -771,10 +784,15 @@
+     return false;
+   }
+ 
+-  if (m_current_block != requested_block && !DecompressBlock(bi))
++  if (m_current_block != requested_block)
+   {
+-    Log_ErrorPrintf("Failed to decompress block %u", requested_block);
+-    return false;
++    m_current_block = static_cast<uint32_t>(-1);
++    if (!DecompressBlock(bi))
++    {
++      Log_ErrorPrintf("Failed to decompress block %u", requested_block);
++      return false;
++    }
++    m_current_block = requested_block; // the next sectors are in it too
+   }
+ 
+   std::memcpy(buffer, &m_decompressed_block[offset_in_block], RAW_SECTOR_SIZE);
+@@ -815,10 +833,11 @@
+ 
+   const uint32_t old_disc = m_current_disc;
+   // return to old disc, this should never fail... in theory.
+-  if (!OpenDisc(index, error))
+-    OpenDisc(old_disc, nullptr);
++  if (OpenDisc(index, error))
++    return true;
+ 
+-  return true;
++  OpenDisc(old_disc, nullptr);
++  return false;
+ }
+ 
+ std::string CDImagePBP::GetSubImageMetadata(uint32_t index, const std::string_view& type) const
+--- a/src/common/iso_reader.cpp
++++ b/src/common/iso_reader.cpp
+@@ -118,7 +118,8 @@
+       const char* de_filename =
+         reinterpret_cast<const char*>(&sector_buffer[sector_offset + sizeof(ISODirectoryEntry)]);
+       if ((sector_offset + de->entry_length) > SECTOR_SIZE || de->filename_length > de->entry_length ||
+-          de->entry_length < sizeof(ISODirectoryEntry))
++          de->entry_length < sizeof(ISODirectoryEntry) ||
++          (sector_offset + sizeof(ISODirectoryEntry) + de->filename_length) > SECTOR_SIZE)
+       {
+         break;
+       }
+@@ -145,8 +146,8 @@
+       else
+       {
+         // compare filename
+-        if (!FilenamesEqual(de_filename, path_component_start, path_component_length) ||
+-            de_filename[path_component_length] != ';')
++        if (de->filename_length == path_component_length ||
++            !FilenamesEqual(de_filename, path_component_start, path_component_length) || de_filename[path_component_length] != ';')
+         {
+           continue;
+         }
+@@ -194,7 +195,10 @@
+     return true;
+   }
+ 
+-  const uint32_t num_sectors = (de->length_le + (SECTOR_SIZE - 1)) / SECTOR_SIZE;
++  const uint32_t num_sectors = de->length_le / SECTOR_SIZE + (de->length_le % SECTOR_SIZE != 0);
++  if (num_sectors > 99 * 60 * 75) // no disc is as long
++    return false;
++
+   data->resize(num_sectors * uint64_t(SECTOR_SIZE));
+   if (m_image->Read(CDImage::ReadMode::DataOnly, num_sectors, data->data()) != num_sectors)
+     return false;
