@@ -52,6 +52,8 @@ struct Runner
   int scale = 1;
   uint64_t mouse_at = 0;
   bool mouse_hidden = false;
+  int volume = -1; // to be kept for the next time, as of then
+  uint64_t volume_at = 0;
 
   // How the game keeps to the console's own speed
   uint64_t due = 0;
@@ -172,8 +174,15 @@ int StoredVolume()
 void SetVolume(int percent)
 {
   audio::SetVolume(percent);
-  if (Get("volume") != "last") return;
-  const std::string text = std::to_string(percent);
+  if (Get("volume") == "last") r.volume = percent, r.volume_at = SDL_GetTicks();
+}
+
+// Not with each step of a slider, as the disk is waited for
+void KeepVolume(bool now)
+{
+  if (r.volume < 0 || (!now && SDL_GetTicks() - r.volume_at < 1000)) return;
+  const std::string text = std::to_string(r.volume);
+  r.volume = -1;
   WriteFile(DataFolder() / "volume", text.data(), text.size());
 }
 
@@ -294,7 +303,10 @@ void DoActions()
         input::LetGo();
         cards::Flush();
         break;
-      case POGUE_OVERLAY_MENU_CLOSED: input::TakeUp(); break;
+      case POGUE_OVERLAY_MENU_CLOSED:
+        input::TakeUp();
+        KeepVolume(true);
+        break;
       case POGUE_OVERLAY_SET_PAUSED:
         r.wants_pause = action.a;
         break;
@@ -477,6 +489,7 @@ void DoScript(const std::vector<std::string>& words)
   }
   else if (what == "later" && words.size() > 2) DoLater(words[2], std::atof(value.c_str()));
   else if (what == "card") cards::Change();
+  else if (what == "volume") SetVolume(number);
   else if (what == "held")
   {
     const Pads pads = input::Now();
@@ -556,6 +569,7 @@ void Loop()
     while (SDL_PollEvent(&event)) DoEvent(event);
     pogue_overlay_sdl3_update(r.helper);
     DoActions();
+    KeepVolume(false);
     if (!r.running) break;
     link::Update(!r.wants_pause);
     if (const bool pause = r.wants_pause && !link::Linked(); pause != r.paused)
@@ -745,6 +759,7 @@ int Play(const Launch& launch)
   watch::End();
   link::Close();
   const bool saved = cards::Flush();
+  KeepVolume(true);
   core::Unload();
   if (!saved) return Fail("card-not-saved", "a memory card can't be written to " + cards_folder.string()), End(1);
   return End(0);

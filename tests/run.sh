@@ -228,6 +228,11 @@ kept slow-disk ff <<< "fast on
 100 card"
 kept no-room 00 <<< "fast on
 50 card"
+# the menu's volume is there the next time
+LP_NO_RAST=true play volume "$game" 0 <<< "10 volume 40
+11 volume 35
+12 quit"
+[ "$(cat "$work/volume/data/volume" 2> /dev/null)" = 35 ] && ok || bad "the volume isn't kept"
 echo "$passed $failed" > "$work/3.count"; } > "$work/3.log" 2>&1 &
 
 # The main thread gets stuck, and the game is told to end: it has to be gone in MOST milliseconds, counted from the signal, or
