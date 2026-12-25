@@ -528,6 +528,12 @@ cable 'python3 -I tests/stranger.py $((40 * slower)) > $work/stranger & s=$!
 700 shot @2.png
 710 quit" & p="$p $!"; done; wait $p; kill $s; wait $s' &
 one_by_one
+# nor does what doesn't fit from the other player's. (With glibc's own checks of the memory, where it has them)
+cable 'LD_PRELOAD=libc_malloc_debug.so.0 MALLOC_CHECK_=3 one lied-to "$disc" --set renderer=software <<< "fast on
+1000 quit" & a=$!
+    there "exec python3 -I tests/liar.py $((60 * slower)) > $work/liar" & l=$!
+    wait $a; kill $(pgrep -P $l); wait $l' &
+one_by_one
 # the end is as quick while a console is waited for, and with one there
 cable 'one waiting "$disc" --set renderer=software <<< "fast on
 400 term"' &
@@ -576,7 +582,7 @@ one_by_one
 one_by_one
 fi
 wait
-for name in stays leaves follows survives named called far-1 far-2 three-1 three-2 three-3 other off own-1 own-2 hostile-1 hostile-2 waiting ends-1 ends-2; do ended $name 0; done
+for name in stays leaves follows survives named called far-1 far-2 three-1 three-2 three-3 other off own-1 own-2 hostile-1 hostile-2 lied-to waiting ends-1 ends-2; do ended $name 0; done
 ended crashes 139
 if command -v wg > /dev/null; then
     for name in vpn-1 vpn-2; do ended $name 0; sees $name/1 green; done
@@ -617,6 +623,7 @@ else # they don't start at the same moment, so two are linked in one of the pict
     three=$(for n in 1 2 3; do for each in 1 2 3; do paint three-$n/$each; done | sort -u | head -n 1; done | sort | tr '\n' ,)
     [ "$three" = green,green,yellow, ] && ok || bad "three: $three"
 fi
+read -r met _ _ _ _ _ _ moved _ < "$work/liar"; [ "$met" -gt 1 ] && [ "$moved" -gt 0 ] && ok || bad "lied-to: taken for the other one $met times, $moved messages"
 read -r sent _ heard _ < "$work/stranger"; [ "$sent" -gt 1000 ] && [ "$heard" -gt 0 ] && ok || bad "strangers: $sent sent, $heard heard"
 without off "link cable"; without other "link cable: in"
 for name in stays leaves survives named far-1 far-2 hostile-1 hostile-2; do without $name "went apart"; done

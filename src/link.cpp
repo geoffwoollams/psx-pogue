@@ -127,7 +127,7 @@ double s_trip = 0; // there and back, in milliseconds; 0: not known yet
 // The consoles on their way
 uint32_t s_number;
 core::Copy s_mine;
-Packed s_mine_packed;
+Packed s_mine_packed, s_in_packed; // the second as it was looked at, whatever the other one says later
 std::vector<uint8_t> s_out, s_in;
 std::vector<bool> s_out_there, s_in_here;
 std::vector<uint64_t> s_out_sent;
@@ -251,6 +251,11 @@ void Forget()
   s_out.clear();
   s_in.clear();
   s_out_there.clear();
+  s_out_sent.clear();
+  s_in_here.clear();
+  s_in_packed = {};
+  s_out_next = s_in_next = 0;
+  s_in_begun = s_in_whole = s_owe_got = false;
   s_number = 0;
   s_move = s_bye = false;
 }
@@ -355,11 +360,12 @@ void TakeState(net::Reader& message, uint64_t from, bool proven, const net::Addr
 void TakeData(net::Reader& message)
 {
   const uint32_t number = message.Get<uint32_t>(), index = message.Get<uint32_t>();
-  if (!message.Good() || number != s_number) return;
+  if (!message.Good() || s_stage < Stage::Moving || number != s_number) return;
   s_owe_got = true;
   if (!s_in_begun || index >= s_in_here.size() || s_in_here[index]) return;
-  const size_t at = size_t(index) * CHUNK, size = std::min(CHUNK, s_in.size() - at);
-  if (message.Left() != size) return;
+  const size_t at = size_t(index) * CHUNK;
+  if (at >= s_in.size() || message.Left() != std::min(CHUNK, s_in.size() - at)) return;
+  const size_t size = message.Left();
   std::memcpy(s_in.data() + at, message.Rest(), size);
   s_in_here[index] = true;
   s_since = Milli();
@@ -386,7 +392,7 @@ void TakeGot(net::Reader& message)
   const uint32_t number = message.Get<uint32_t>(), next = message.Get<uint32_t>();
   uint64_t bits[WINDOW / 64];
   for (uint64_t& each : bits) each = message.Get<uint64_t>();
-  if (!message.Good() || number != s_number || next > s_out_there.size()) return;
+  if (!message.Good() || s_stage < Stage::Moving || number != s_number || next > s_out_there.size()) return;
   const auto there = [](size_t i) {
     if (!s_out_there[i]) s_out_there[i] = true, s_most_under_way = std::min(s_most_under_way + 1, double(WINDOW));
   };
@@ -479,7 +485,8 @@ void Pump()
   static std::vector<uint8_t> data;
   net::Address at;
   const uint64_t now = Milli();
-  while (net::Receive(&data, &at))
+  // The rest waits for the next time: what comes faster than it is read must not hold the game up
+  for (int count = 0; count < 2048 && net::Receive(&data, &at); ++count)
   {
     net::Reader message(data);
     if (message.Get<uint64_t>() != MARK || message.Get<uint16_t>() != VERSION) continue;
@@ -596,6 +603,7 @@ void Move()
     const Packed& theirs = s_other.packed;
     if (s_other.number != s_number || s_other.stage < Stage::Moving || !theirs.size) return;
     if (theirs.size > MOST_PACKED || theirs.whole > System::MAX_SAVE_STATE_SIZE || !theirs.whole) return Part("its console is too large", 60'000);
+    s_in_packed = theirs;
     s_in.assign(theirs.size, 0);
     s_in_here.assign((theirs.size + CHUNK - 1) / CHUNK, false);
     s_in_begun = true;
@@ -604,11 +612,11 @@ void Move()
   {
     if (s_in_next < s_in_here.size()) return;
     core::Copy copy;
-    mz_ulong size = s_other.packed.whole;
+    mz_ulong size = s_in_packed.whole;
     copy.data.resize(size);
-    copy.tray_open = s_other.packed.tray_open;
+    copy.tray_open = s_in_packed.tray_open;
     if (mz_uncompress(copy.data.data(), &size, s_in.data(), mz_ulong(s_in.size())) != MZ_OK || size != copy.data.size() ||
-        XXH64(copy.data.data(), copy.data.size(), 0) != s_other.packed.sum)
+        XXH64(copy.data.data(), copy.data.size(), 0) != s_in_packed.sum)
       return Part("its console came broken", 10'000);
     s_in_whole = true;
     twin::Load(copy, s_number);
