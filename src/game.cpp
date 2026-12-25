@@ -117,12 +117,22 @@ bool ChooseDiscs(const Launch& launch, int* first, Problem* problem)
   if (!launch.discs.empty())
   {
     const Disc one = games[0].discs[0];
+    const bool by_disc = std::any_of(games[0].discs.begin(), games[0].discs.end(), [&](const Disc& disc) { return disc.path == wanted; });
     r.game.discs.clear();
     for (const std::string& path : launch.discs)
     {
+      const std::string full = FullPath(path);
+      // Most were found with the first one, and needn't be read again. (A playlist numbers its discs in its own way, and the
+      // set is known by the first)
+      const auto& near = games[0].discs;
+      const auto known = std::find_if(near.begin(), near.end(), [&](const Disc& disc) { return disc.path == full; });
+      if (known != near.end() && by_disc && (full == wanted || !r.game.discs.empty()))
+      {
+        r.game.discs.push_back(*known);
+        continue;
+      }
       const std::vector<Game> found = FindGames(path, problem);
       if (found.empty()) return false;
-      const std::string full = FullPath(path);
       const auto& discs = found[0].discs;
       const auto it = std::find_if(discs.begin(), discs.end(), [&](const Disc& disc) { return disc.path == full; });
       r.game.discs.push_back(it == discs.end() ? discs[0] : *it);
