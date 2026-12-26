@@ -11,3 +11,5 @@
 # scripts/release.sh writes the entries.
 #
 # ---- entries
+
+runtime v0.1.0 75e8c9cea8f6ea2683c510dda997ba26d02b4cc404c8b2f4d2506c46b253d674 0 https://github.com/geoffwoollams/psx-pogue/releases/download/v0.1.0/psx-pogue-x86_64.tar.xz
