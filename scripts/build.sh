@@ -15,7 +15,9 @@ for option; do
 done
 jobs=${JOBS:-$(nproc)}
 commit() { awk -v name="$1" '$1 == name {print $3}' upstream.txt; }
-sdl3=$(commit SDL3)-$(cat patches/SDL3/*.patch | sha256sum | cut -c1-12)
+# each function of SDL in a section of its own too, so that the linker leaves out those nobody uses
+sections='-ffunction-sections -fdata-sections'
+sdl3=$(commit SDL3)-$({ cat patches/SDL3/*.patch; echo "$sections"; } | sha256sum | cut -c1-12)
 swanstation=$(commit swanstation)
 version=$(cat VERSION 2>/dev/null || git describe --tags --always --dirty 2>/dev/null || echo dev)
 [ -e build/prepared ] && [ -z "$(find patches upstream.txt -newer build/prepared)" ] || scripts/prepare.sh
@@ -55,7 +57,7 @@ for machine in $machines; do
     python3 scripts/embed.py build/openbios/openbios/openbios.bin build/swanstation/dep/openbios/openbios.bin.h
     # SDL3, linked in. It opens the desktop's libraries (Wayland, X11, PipeWire...) as it needs them
     if [ ! -e $sdl/done ]; then
-        { cmake -S build/SDL3 -B $sdl/build -G Ninja \$flags -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
+        { cmake -S build/SDL3 -B $sdl/build -G Ninja \$flags '-DCMAKE_C_FLAGS=-ffile-prefix-map=$PWD/= $sections' -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
             -DSDL_CAMERA=OFF -DSDL_GPU=OFF -DSDL_RENDER=OFF -DCMAKE_INSTALL_PREFIX=$PWD/$sdl &&
             nice ninja -j $jobs -C $sdl/build install && rm -r $sdl/build && touch $sdl/done; } > build/sdl.log 2>&1 || { tail -40 build/sdl.log; exit 1; }
     fi
