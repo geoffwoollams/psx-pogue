@@ -25,7 +25,7 @@ int LogFile();
 // Lines go to this open file, each with this ahead of it
 void LogTo(int file, const char* ahead);
 
-// PSX_POGUE_DATA, or psx-pogue in the desktop's folder for data
+// PSX_POGUE_DATA, or pogue/runnerdata/psx-pogue in the desktop's folder for data
 fs::path DataFolder();
 
 // The whole file or nothing: it is written beside the old one, and takes its place when it is on the disk

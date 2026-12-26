@@ -28,7 +28,7 @@ Games for two consoles and a link cable work between two computers, on a local n
 both, with the same version of psx-pogue, and choose the game's link mode. A firewall has to let UDP ports 45380 to 45387 through. More is in
 [Playing together](https://github.com/geoffwoollams/psx-pogue/wiki/Playing-together).
 
-Memory cards, states and `log.txt` live in `~/.local/share/psx-pogue/`. Nothing is ever written beside a game. When something goes wrong, see
+Memory cards, states and `log.txt` live in `~/.local/share/pogue/runnerdata/psx-pogue/`. Nothing is ever written beside a game. When something goes wrong, see
 [Troubleshooting](https://github.com/geoffwoollams/psx-pogue/wiki/Troubleshooting).
 
 ## Licences

@@ -82,9 +82,9 @@ int Fail(const char* code, const std::string& message)
 fs::path DataFolder()
 {
   if (const char* folder = std::getenv("PSX_POGUE_DATA"); folder && *folder) return fs::absolute(folder);
-  if (const char* data = std::getenv("XDG_DATA_HOME"); data && *data == '/') return fs::path(data) / "psx-pogue";
+  if (const char* data = std::getenv("XDG_DATA_HOME"); data && *data == '/') return fs::path(data) / "pogue/runnerdata/psx-pogue";
   const char* home = std::getenv("HOME");
-  return fs::path(home ? home : "/") / ".local/share/psx-pogue";
+  return fs::path(home ? home : "/") / ".local/share/pogue/runnerdata/psx-pogue";
 }
 
 bool WriteFile(const fs::path& path, const void* data, size_t size)
