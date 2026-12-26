@@ -15,7 +15,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/psx-pogue"
 cp LICENSE NOTICE "$work/psx-pogue/"
-scripts/licences.sh "$tag" > "$work/psx-pogue/THIRD-PARTY"
+scripts/licences.sh "$tag" $([ -n "$arm64" ] || echo build/release) > "$work/psx-pogue/THIRD-PARTY"
 pack() { tar --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$@"; }
 # the source as it was built, all of it: the repository has everything but the container's packages
 mkdir "$work/source"
