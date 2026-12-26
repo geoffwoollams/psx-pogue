@@ -1,15 +1,16 @@
 #!/bin/bash
 # Build what a psx-pogue release publishes into dist/<tag>/, and write downloads_psx.txt for it.
-# usage: scripts/release.sh <tag>    on a clean checkout, tagged <tag>
+# usage: scripts/release.sh [--no-arm64] <tag>    on a clean checkout, tagged <tag>
 # Then publish dist/<tag>/* as the GitHub release <tag> and commit downloads_psx.txt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+arm64=1; [ "${1:-}" != --no-arm64 ] || { arm64=; shift; }
 tag=$1 out=dist/$1
 [ "$(git describe --tags --always --dirty)" = "$tag" ] || { echo "not a clean checkout of $tag" >&2; exit 1; }
 scripts/prepare.sh
-scripts/build.sh
+scripts/build.sh $([ -n "$arm64" ] || echo --x86_64)
 tests/run.sh
-tests/aarch64.sh
+[ -z "$arm64" ] || tests/aarch64.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/psx-pogue"
@@ -23,14 +24,14 @@ echo "$tag" > "$work/source/psx-pogue-$tag/VERSION"
 pack "$out/psx-pogue-source.tar.xz" -C "$work/source" "psx-pogue-$tag"
 cp dist/psx-pogue "$work/psx-pogue/"
 pack "$out/psx-pogue-x86_64.tar.xz" -C "$work/psx-pogue" .
-cp dist/aarch64/psx-pogue "$work/psx-pogue/"
-pack "$out/psx-pogue-aarch64.tar.xz" -C "$work/psx-pogue" .
+[ -z "$arm64" ] || cp dist/aarch64/psx-pogue "$work/psx-pogue/"
+[ -z "$arm64" ] || pack "$out/psx-pogue-aarch64.tar.xz" -C "$work/psx-pogue" .
 entry() { echo "$1 $tag $(sha256sum "$out/$2" | cut -d' ' -f1) 0 https://github.com/geoffwoollams/psx-pogue/releases/download/$tag/$2"; }
 {
     sed -n '1,/^# ---- entries/p' downloads_psx.txt
     echo
     entry runtime psx-pogue-x86_64.tar.xz
-    entry runtime/arm64 psx-pogue-aarch64.tar.xz
+    [ -z "$arm64" ] || entry runtime/arm64 psx-pogue-aarch64.tar.xz
 } > "$work/list"
 cp "$work/list" downloads_psx.txt
 (cd "$out" && sha256sum -- *.tar.xz > SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
