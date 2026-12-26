@@ -8,7 +8,7 @@ Runs PlayStation 1 games for [Pogue](https://github.com/geoffwoollams/pogue). It
 [SwanStation](https://github.com/libretro/swanstation) without an interface: no menus, launcher or settings window. The game opens
 in a window of its own, with its own name, and the program ends when the game does.
 
-It is one program for 64-bit Linux (glibc 2.35 or later), on x86-64, or on ARM64 (experimental). It needs OpenGL 3.3, in
+It is one program for 64-bit Linux on x86-64 (glibc 2.35 or later). It needs OpenGL 3.3, in
 software if need be, and no BIOS: a free one is built in.
 
 ## Using it
@@ -30,6 +30,24 @@ both, with the same version of psx-pogue, and choose the game's link mode. A fir
 
 Memory cards, states and `log.txt` live in `~/.local/share/pogue/runnerdata/psx-pogue/`. Nothing is ever written beside a game. When something goes wrong, see
 [Troubleshooting](https://github.com/geoffwoollams/psx-pogue/wiki/Troubleshooting).
+
+## Compared to SwanStation
+
+- A program of its own, with no front end to set up: a game opens in its own window, with a menu for saved states, discs, volume and
+  screenshots.
+- Games for two consoles and a link cable work between two computers, on a local network or a VPN.
+- No BIOS to find: a free one is built in.
+- Faster with steady 3D (PGXP): 9 to 24 % more speed with no frame limit, measured in four games on a laptop.
+- Shaders are made before the game starts, so the stutters of a first run are gone in the four games measured.
+- Repaired: a game that runs off into nowhere no longer freezes the program, and a save made while a slow disk is still writing the last one
+  is written too.
+- Damaged disc images are refused with an error, and what arrives over the link cable's network is checked.
+
+## Thanks
+
+To the developers of [SwanStation](https://github.com/libretro/swanstation), and of DuckStation, which it came from. To the authors of
+[OpenBIOS](https://github.com/pcsx-redux/nugget), to [Redump](https://redump.info) for the names of games, and to the authors of SDL and the
+other libraries.
 
 ## Licences
 
