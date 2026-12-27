@@ -52,7 +52,7 @@ SDL3 https://github.com/libsdl-org/SDL.git 147a8ee32dbf9ac02f3794964490687b6bbda
     /test/
     /src/hidapi/documentation/
     /src/hidapi/testgui/
-pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git 4fc7432b657bbbf167152d73de5b2989fc868145
+pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git 087f3bf1464019729644c6b5a626687793dd22ff
     # not built
     /demo/
     /docker/
