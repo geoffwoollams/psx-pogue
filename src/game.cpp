@@ -60,6 +60,7 @@ struct Runner
   bool vsync = false, vsync_failed = false;
   uint64_t measured_at = 0;
   int measured = 0;
+  int off = 0; // seconds in a row that weren't as fast as the display
   double fps = 0;
   bool longest_reset = true;
   uint64_t longest = 0;
@@ -255,6 +256,7 @@ bool SaveState(int slot)
 {
   const uint64_t start = SDL_GetTicks();
   const bool worked = states::Save(slot);
+  r.measured_at = 0, r.off = 0; // the second in which this held the game up says nothing about the display's rhythm
   Log("state %d: %s in %d ms", slot + 1, worked ? "saved" : "error not saved", int(SDL_GetTicks() - start));
   ShowSlot(slot);
   return worked;
@@ -269,6 +271,7 @@ bool LoadState(int slot)
   }
   const uint64_t start = SDL_GetTicks();
   const bool worked = states::Load(slot);
+  r.measured_at = 0, r.off = 0; // the second in which this held the game up says nothing about the display's rhythm
   Log("state %d: %s in %d ms", slot + 1, worked ? "loaded" : "error not loaded", int(SDL_GetTicks() - start));
   if (worked) r.next_disc = -1;
   ShowDiscs();
@@ -434,12 +437,14 @@ void MeasurePace()
   else if (++r.measured, now - r.measured_at >= SECOND)
   {
     r.fps = double(r.measured) * SECOND / double(now - r.measured_at);
-    // The display doesn't keep the rate it said, or a hidden window is held back
-    if (r.vsync && std::abs(r.fps / core::Rate() - 1) > 0.02)
+    // The display doesn't keep the rate it said, or a hidden window is held back. One second says nothing about it: the first
+    // frames don't wait, and loading a state holds one up
+    r.off = r.vsync && std::abs(r.fps / core::Rate() - 1) > 0.02 ? r.off + 1 : 0;
+    if (r.off >= 2)
     {
       Log("warning pace: %.2f frames a second with the display", r.fps);
       r.vsync_failed = true;
-      r.due = 0;
+      r.due = 0, r.off = 0;
     }
     r.measured_at = now, r.measured = 0;
   }
