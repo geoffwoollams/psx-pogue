@@ -1,0 +1,135 @@
+Reads and writes of memory without calling a function for each: made to work also while the cache is isolated, where the program
+crashed or wrote into RAM what was meant for the cache. And the time a load takes counts exactly while the GTE is busy.
+
+--- a/src/core/bus.cpp
++++ b/src/core/bus.cpp
+@@ -104,6 +104,7 @@
+ #endif
+ 
+ static uint8_t** m_fastmem_lut = nullptr;
++static uint8_t** m_fastmem_lut_isolated = nullptr;
+ static constexpr auto m_fastmem_ram_mirrors =
+   make_array(0x00000000u, 0x00200000u, 0x00400000u, 0x00600000u, 0x80000000u, 0x80200000u, 0x80400000u, 0x80600000u,
+              0xA0000000u, 0xA0200000u, 0xA0400000u, 0xA0600000u);
+@@ -144,6 +145,8 @@
+ {
+   std::free(m_fastmem_lut);
+   m_fastmem_lut = nullptr;
++  std::free(m_fastmem_lut_isolated);
++  m_fastmem_lut_isolated = nullptr;
+ 
+ #ifdef WITH_MMAP_FASTMEM
+   m_fastmem_base = nullptr;
+@@ -312,6 +315,11 @@
+   return nullptr;
+ }
+ 
++uint8_t* GetIsolatedFastmemBase()
++{
++  return (m_fastmem_mode == CPUFastmemMode::LUT) ? reinterpret_cast<uint8_t*>(m_fastmem_lut_isolated) : nullptr;
++}
++
+ void UpdateFastmemViews(CPUFastmemMode mode)
+ {
+ #ifdef WITH_MMAP_FASTMEM
+@@ -327,6 +335,8 @@
+ #endif
+     std::free(m_fastmem_lut);
+     m_fastmem_lut = nullptr;
++    std::free(m_fastmem_lut_isolated);
++    m_fastmem_lut_isolated = nullptr;
+     return;
+   }
+ 
+@@ -335,6 +345,8 @@
+   {
+     std::free(m_fastmem_lut);
+     m_fastmem_lut = nullptr;
++    std::free(m_fastmem_lut_isolated);
++    m_fastmem_lut_isolated = nullptr;
+ 
+     if (!m_fastmem_base)
+     {
+@@ -396,14 +408,14 @@
+ #endif
+ 
+   if (!m_fastmem_lut)
+-  {
+     m_fastmem_lut = static_cast<uint8_t**>(std::calloc(FASTMEM_LUT_NUM_SLOTS, sizeof(uint8_t*)));
+-    if (!m_fastmem_lut)
+-    {
+-      // fastmem cannot function without its lookup table; fall back to disabled
+-      m_fastmem_mode = CPUFastmemMode::Disabled;
+-      return;
+-    }
++  if (!m_fastmem_lut_isolated)
++    m_fastmem_lut_isolated = static_cast<uint8_t**>(std::calloc(FASTMEM_LUT_NUM_SLOTS, sizeof(uint8_t*)));
++  if (!m_fastmem_lut || !m_fastmem_lut_isolated)
++  {
++    // fastmem cannot function without its lookup tables; fall back to disabled
++    m_fastmem_mode = CPUFastmemMode::Disabled;
++    return;
+   }
+ 
+   auto MapRAM = [](uint32_t base_address) {
+@@ -431,6 +443,12 @@
+   MapRAM(0xA0200000);
+   MapRAM(0xA0400000);
+   MapRAM(0xA0600000);
++
++  for (uint32_t mirror_start : m_fastmem_ram_mirrors)
++  {
++    for (uint32_t address = 0; address < g_ram_size; address += HOST_PAGE_SIZE)
++      m_fastmem_lut_isolated[FastmemAddressToLUTPageIndex(mirror_start + address)] = &g_ram[address];
++  }
+ }
+ 
+ bool CanUseFastmemForAddress(VirtualMemoryAddress address)
+--- a/src/core/bus.h
++++ b/src/core/bus.h
+@@ -58,6 +58,8 @@
+ bool DoState(StateWrapper& sw);
+ 
+ uint8_t* GetFastmemBase();
++/// For while the cache is isolated: RAM can be read, and what is written doesn't reach it.
++uint8_t* GetIsolatedFastmemBase();
+ void UpdateFastmemViews(CPUFastmemMode mode);
+ bool CanUseFastmemForAddress(VirtualMemoryAddress address);
+ 
+--- a/src/core/cpu_core.cpp
++++ b/src/core/cpu_core.cpp
+@@ -136,7 +136,7 @@
+ void UpdateFastmemBase()
+ {
+   if (g_state.cop0_regs.sr.Isc)
+-    g_state.fastmem_base = nullptr;
++    g_state.fastmem_base = Bus::GetIsolatedFastmemBase();
+   else
+     g_state.fastmem_base = Bus::GetFastmemBase();
+ }
+@@ -385,6 +385,7 @@
+     {
+       g_state.cop0_regs.sr.bits =
+         (g_state.cop0_regs.sr.bits & ~Cop0Registers::SR::WRITE_MASK) | (value & Cop0Registers::SR::WRITE_MASK);
++      UpdateFastmemBase();
+       CheckForPendingInterrupt();
+     }
+     break;
+--- a/src/core/cpu_recompiler_code_generator_generic.cpp
++++ b/src/core/cpu_recompiler_code_generator_generic.cpp
+@@ -53,6 +53,15 @@
+     }
+   }
+ 
++  /* How long this load takes depends on where it reads from, which is only known when it runs. If the GTE is still
++   * busy, how long it stays so after the load can't be counted here either: the code works it out as it runs. */
++  if (m_gte_done_cycle > m_delayed_cycles_add)
++  {
++    AddPendingCycles(true);
++    m_gte_done_cycle = 0;
++    m_gte_busy_cycles_dirty = true;
++  }
++
+   Value result = m_register_cache.AllocateScratch(HostPointerSize);
+ 
+   const bool use_fastmem =

@@ -131,6 +131,14 @@ fast on
 S
 read -r red _ blue <<< "$(colour "$work/software/1.png")"; [ "$red" -gt 240 ] && [ "$blue" -lt 60 ] && ok || bad "the software renderer's picture"
 log software "told to end"
+# what is written while the cache is cut off from memory, and how long loads take while the GTE is busy (images.py)
+play cache "$work/discs/cache/Cache Test (Europe).cue" 0 --set renderer=software <<'S'
+fast on
+300 shot @1.png
+310 quit
+S
+read -r red green blue <<< "$(colour "$work/cache/1.png")"
+[ "${green:-0}" -gt 150 ] && [ "$red" -lt 60 ] && ok || bad "the cache and the GTE: ${red:-nothing} $green $blue, step $(((${blue:-0} + 8) / 16))"
 LP_NO_RAST=true play change "$work/discs/set/Two Discs (Europe) (Disc 1).cue" 0 <<'S'
 fast on
 300 disc 2

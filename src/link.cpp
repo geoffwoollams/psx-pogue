@@ -34,7 +34,7 @@ namespace {
 
 // Two that don't have the same number here don't see each other. It goes up with every change to the messages, and with
 // every change to how the console is emulated, as both computers have to do exactly the same
-constexpr uint16_t VERSION = 2;
+constexpr uint16_t VERSION = 3;
 constexpr uint64_t MARK = 0x4B4E494C58535021; // "!PSXLINK"
 
 constexpr uint64_t CALL_EVERY = 250, TELL_EVERY = 40; // milliseconds: to everyone, and to the other one

@@ -186,6 +186,66 @@ def cable_program():
     return c.done()
 
 
+def cache_program():
+    """What a program does with the cache cut off from memory, and how long a load takes while the GTE is busy. The screen is
+    green in the end, or red with some blue, 16 for each step, where something was wrong"""
+    c = Code()
+    MODE, TIMER = 0x1124, 0x1120
+    BUFFER, CODE, SCRATCH, WORDS, KEPT = 0x80020000, 0x80030000, 0x1F800000, 1024, 0xAAAA5555
+    # s0: the registers, s1: the colour, s2: the status register as it was, s3: the step
+
+    def step(n): c.addiu("s3", "zero", n)
+    def status(r): c.word(0x40806000 | Code.names[r] << 16); c.word(0); c.word(0)
+    def isolated(): c.li("t0", 0x10000); c.reg(0x25, "a0", "s2", "t0")
+    def fill(name, value): c.li("t0", BUFFER); c.li("t1", value); c.li("t2", WORDS); c.call(name)
+    def anew(): c.word(Code.names["s5"] << 21 | 31 << 11 | 9); c.word(0)
+    def kept():
+        again = c.new()
+        c.li("t0", BUFFER); c.li("t1", KEPT); c.li("t2", WORDS); c.label(again)
+        c.load(35, "t3", "t0", 0); c.bne("t3", "t1", "red"); c.addiu("t0", "t0", 4); c.addiu("t2", "t2", -1); c.bne("t2", "zero", again)
+
+    c.li("s0", 0x1F800000)
+    # no interrupts, and the GTE on
+    c.word(0x40006000 | Code.names["s2"] << 16); c.word(0)
+    c.li("t0", 0x40000001); c.reg(0x25, "s2", "s2", "t0"); c.word(14 << 26 | Code.names["s2"] << 21 | Code.names["s2"] << 16 | 1); status("s2")
+    for w in (0, 0x03000000, 0x08000009): c.li("t0", w); c.sw("t0", "s0", 0x1814)
+
+    # what is written while the cache is cut off doesn't reach memory, also by code that ran before
+    step(1)
+    fill("fill", KEPT); isolated(); status("a0"); fill("fill", 0); status("s2"); kept()
+    # nor if it was cut off by code that is written anew again and again
+    step(2)
+    c.addiu("s4", "zero", 64); c.li("s5", CODE); c.label("anew")
+    c.li("t1", 0x34090000); c.reg(0x25, "t1", "t1", "s4"); c.sw("t1", "s5", 0)
+    for at, w in enumerate((0x40846000, 0, 0, 0x03E00008, 0)): c.li("t1", w); c.sw("t1", "s5", 4 + at * 4)
+    c.addiu("a0", "s2", 0); anew()
+    c.addiu("s4", "s4", -1); c.bne("s4", "zero", "anew")
+    fill("another", KEPT); isolated(); anew()
+    fill("another", 0); c.addiu("a0", "s2", 0); anew(); kept()
+    # a command of the GTE takes as long as it does, whatever is read meanwhile: from memory, and from the scratchpad
+    c.addiu("t0", "zero", 0); c.sh("t0", "s0", MODE)
+    for n, place, loads, ticks in ((3, BUFFER, 1, 30), (4, BUFFER, 3, 31), (5, SCRATCH, 1, 30), (6, SCRATCH, 3, 30)):
+        again = c.new()
+        step(n); c.li("t2", place); c.addiu("t5", "zero", 3); c.label(again)
+        c.lhu("t6", "s0", TIMER); c.word(0x4A280030)
+        for _ in range(loads): c.load(35, "t1", "t2", 0)
+        c.word(0x48097000); c.word(0); c.lhu("t7", "s0", TIMER)
+        c.addiu("t5", "t5", -1); c.bne("t5", "zero", again)
+        c.reg(0x23, "t7", "t7", "t6"); c.andi("t7", "t7", 0xFFFF); c.addiu("t6", "zero", ticks); c.bne("t7", "t6", "red")
+
+    c.li("s1", 0x0000C000)
+    c.label("shown"); c.call("draw"); c.li("t8", 1000000); c.label("rest"); c.addiu("t8", "t8", -1); c.bne("t8", "zero", "rest"); c.go("shown")
+    c.label("red"); status("s2")
+    c.word(shift_left("t0", "s3", 20)); c.addiu("s1", "t0", 0xFF); c.go("shown")
+
+    for name in ("fill", "another"):  # t2 words at t0, all t1
+        c.label(name); c.sw("t1", "t0", 0); c.addiu("t0", "t0", 4); c.addiu("t2", "t2", -1); c.bne("t2", "zero", name); c.back()
+    c.label("draw")
+    c.li("t0", 0x02000000); c.reg(0x25, "t0", "t0", "s1"); c.sw("t0", "s0", 0x1810); c.sw("zero", "s0", 0x1810)
+    c.li("t0", 0x00F00140); c.sw("t0", "s0", 0x1810); c.back()
+    return c.done()
+
+
 def shift_left(rd, rt, by): return Code.names[rt] << 16 | Code.names[rd] << 11 | by << 6
 
 
@@ -295,6 +355,8 @@ cue("set/Two Discs (Europe) (Disc 1)")
 write("set/Two Discs (Europe) (Disc 2).bin", game("", b"SLES_999.03"))
 cue("set/Two Discs (Europe) (Disc 2)")
 write("list/both.m3u", b"../set/Two Discs (Europe) (Disc 1).cue\n../set/Two Discs (Europe) (Disc 2).cue\n")
+write("cache/Cache Test (Europe).bin", game("", b"SLES_999.06", does=executable(cache_program())))
+cue("cache/Cache Test (Europe)")
 write("cable/Cable Test (Europe).bin", game("", b"SLES_999.04", does=executable(cable_program())))
 cue("cable/Cable Test (Europe)")
 write("cable/Another Test (Europe).bin", game("", b"SLES_999.05", does=executable(cable_program())))

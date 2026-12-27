@@ -156,6 +156,7 @@ std::map<std::string, std::string> CoreOptions(int picture_height, bool hardware
     {"BIOS_PathNTSCJ", "bios.bin"},
     {"BIOS_PathNTSCU", "bios.bin"},
     {"BIOS_PathPAL", "bios.bin"},
+    {"CPU_FastmemRewrite", "true"}, // else a function is called for nearly every read and write of memory
     {"GPU_ShaderPrecompile", "Enabled"}, // else each is compiled when a game first draws with it, which holds it up
   };
   const std::string& filter = Get("texture_filter");
