@@ -139,6 +139,19 @@ fast on
 S
 read -r red green blue <<< "$(colour "$work/cache/1.png")"
 [ "${green:-0}" -gt 150 ] && [ "$red" -lt 60 ] && ok || bad "the cache and the GTE: ${red:-nothing} $green $blue, step $(((${blue:-0} + 8) / 16))"
+# past the memory controller's registers, RAM from its mirrors, a jump to where nothing is; after a state too
+play bounds "$work/discs/bounds/Bounds Test (Europe).cue" 0 --set renderer=software <<'S'
+fast on
+300 shot @1.png
+310 save 1
+320 load 1
+400 shot @2.png
+410 quit
+S
+for each in 1 2; do
+    read -r red green blue <<< "$(colour "$work/bounds/$each.png")"
+    [ "${green:-0}" -gt 150 ] && [ "$red" -lt 60 ] && ok || bad "the ends of memory: ${red:-nothing} $green $blue, step $(((${blue:-0} + 8) / 16))"
+done
 LP_NO_RAST=true play change "$work/discs/set/Two Discs (Europe) (Disc 1).cue" 0 <<'S'
 fast on
 300 disc 2

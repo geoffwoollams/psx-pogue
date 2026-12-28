@@ -246,6 +246,56 @@ def cache_program():
     return c.done()
 
 
+def bounds_program():
+    """What lies past the registers of the memory controller, RAM seen from its mirrors, and a jump to where there is no memory.
+    The screen is green in the end, or red with some blue, 16 for each step, where something was wrong"""
+    c = Code()
+    VECTOR, NOWHERE = 0x80000080, 0xBF000100
+
+    def step(n): c.addiu("s3", "zero", n)
+    c.li("s0", 0x1F800000)
+    # no interrupts, as the exceptions are this program's own from here on
+    c.word(0x40006000 | Code.names["s2"] << 16); c.word(0)
+    c.word(13 << 26 | Code.names["s2"] << 21 | Code.names["s2"] << 16 | 1); c.word(14 << 26 | Code.names["s2"] << 21 | Code.names["s2"] << 16 | 1)
+    c.word(0x40806000 | Code.names["s2"] << 16); c.word(0); c.word(0)
+    for w in (0, 0x03000000, 0x08000009): c.li("t0", w); c.sw("t0", "s0", 0x1814)
+
+    step(1)
+    c.li("t1", 0x12345678)
+    for at in range(0x1024, 0x1040, 4): c.sw("t1", "s0", at)
+    for at in range(0x1024, 0x1040, 4): c.load(35, "t2", "s0", at); c.beq("t1", "t2", "red")
+    step(2)
+    for base in (0x00000000, 0x80000000, 0xA0000000):
+        for mirror in range(0x200000, 0x800000, 0x200000):
+            c.li("t0", VECTOR); c.li("t1", base + mirror + 0x80)
+            for at in (0, 4, 8): c.load(35, "t2", "t0", at); c.load(35, "t3", "t1", at); c.bne("t2", "t3", "red")
+    # its cause and address, and that the handler's first instruction isn't left out
+    step(3)
+    handler = Code()
+    handler.addiu("t5", "t5", 0x55)
+    handler.word(0x40006800 | Code.names["t3"] << 16); handler.word(0)
+    handler.word(0x40007000 | Code.names["t4"] << 16); handler.word(0)
+    handler.word(Code.names["s5"] << 21 | 8); handler.word(0)
+    c.li("t0", VECTOR | 0x20000000)
+    for at, w in enumerate(handler.words): c.li("t1", w); c.sw("t1", "t0", at * 4)
+    c.word(0x04110001); c.word(0)  # bal over the next: where this is
+    c.addiu("s5", "ra", 0); came = len(c.words); c.addiu("s5", "s5", 0)
+    c.addiu("t5", "zero", 0); c.li("t0", NOWHERE); c.word(Code.names["t0"] << 21 | 8); c.word(0)
+    c.words[came] |= (len(c.words) - came + 1) * 4
+    c.li("t0", NOWHERE); c.bne("t4", "t0", "red")
+    c.andi("t3", "t3", 0x7C); c.addiu("t0", "zero", 6 << 2); c.bne("t3", "t0", "red")
+    c.addiu("t0", "zero", 0x55); c.bne("t5", "t0", "red")
+
+    c.li("s1", 0x0000C000)
+    c.label("shown"); c.call("draw"); c.li("t8", 1000000); c.label("rest"); c.addiu("t8", "t8", -1); c.bne("t8", "zero", "rest"); c.go("shown")
+    c.label("red")
+    c.word(shift_left("t0", "s3", 20)); c.addiu("s1", "t0", 0xFF); c.go("shown")
+    c.label("draw")
+    c.li("t0", 0x02000000); c.reg(0x25, "t0", "t0", "s1"); c.sw("t0", "s0", 0x1810); c.sw("zero", "s0", 0x1810)
+    c.li("t0", 0x00F00140); c.sw("t0", "s0", 0x1810); c.back()
+    return c.done()
+
+
 def shift_left(rd, rt, by): return Code.names[rt] << 16 | Code.names[rd] << 11 | by << 6
 
 
@@ -357,6 +407,8 @@ cue("set/Two Discs (Europe) (Disc 2)")
 write("list/both.m3u", b"../set/Two Discs (Europe) (Disc 1).cue\n../set/Two Discs (Europe) (Disc 2).cue\n")
 write("cache/Cache Test (Europe).bin", game("", b"SLES_999.06", does=executable(cache_program())))
 cue("cache/Cache Test (Europe)")
+write("bounds/Bounds Test (Europe).bin", game("", b"SLES_999.07", does=executable(bounds_program())))
+cue("bounds/Bounds Test (Europe)")
 write("cable/Cable Test (Europe).bin", game("", b"SLES_999.04", does=executable(cable_program())))
 cue("cable/Cable Test (Europe)")
 write("cable/Another Test (Europe).bin", game("", b"SLES_999.05", does=executable(cable_program())))

@@ -1,0 +1,827 @@
+From SwanStation's later versions, its fixes for what went past the end of memory or left the drive or the picture wrong:
+- the registers of the memory controller end before their range does, and the table of fast memory had an entry too many, past the end of RAM
+- a bus error on an instruction has the right cause and address, and its handler starts with its first instruction
+- a state with impossible memory timings, or with a drive that reads without a disc, is refused; one saved while the pad's port was idle
+  drops the transfer that was under way, and one saved during a readback waits for the picture memory
+- the position during a lengthened seek, a track that isn't on the disc, and answers of the drive nobody reads
+- readbacks of an odd width, 24-bit pictures and fills over the edge of picture memory, masked writes and copies, and a line of two points
+
+diff --git a/src/core/bus.cpp b/src/core/bus.cpp
+index d370f9e7..d9f27efc 100644
+--- a/src/core/bus.cpp
++++ b/src/core/bus.cpp
+@@ -91,8 +91,6 @@ static std::vector<uint8_t> m_exp1_rom;
+ static MEMCTRL m_MEMCTRL = {};
+ static uint32_t m_ram_size_reg = 0;
+ 
+-static std::string m_tty_line_buffer;
+-
+ static Common::MemoryArena m_memory_arena;
+ 
+ static CPUFastmemMode m_fastmem_mode = CPUFastmemMode::Disabled;
+@@ -191,16 +189,48 @@ bool DoState(StateWrapper& sw)
+     CPU::UpdateFastmemBase();
+   }
+ 
+-  sw.Do(&m_exp1_access_time);
+-  sw.Do(&m_exp2_access_time);
+-  sw.Do(&m_bios_access_time);
+-  sw.Do(&m_cdrom_access_time);
+-  sw.Do(&m_spu_access_time);
++  auto exp1_access_time = m_exp1_access_time;
++  auto exp2_access_time = m_exp2_access_time;
++  auto bios_access_time = m_bios_access_time;
++  auto cdrom_access_time = m_cdrom_access_time;
++  auto spu_access_time = m_spu_access_time;
++  sw.Do(&exp1_access_time);
++  sw.Do(&exp2_access_time);
++  sw.Do(&bios_access_time);
++  sw.Do(&cdrom_access_time);
++  sw.Do(&spu_access_time);
++  if (sw.IsReading())
++  {
++    // The memory controller fields can produce at most 183 ticks for a word access.
++    static constexpr TickCount MAX_MEMORY_ACCESS_TICKS = 183;
++    const auto valid_access_times = [](const std::array<TickCount, 3>& access_times) {
++      for (const TickCount ticks : access_times)
++      {
++        if (ticks < 0 || ticks > MAX_MEMORY_ACCESS_TICKS)
++          return false;
++      }
++      return true;
++    };
++    if (sw.HasError() || !valid_access_times(exp1_access_time) || !valid_access_times(exp2_access_time) ||
++        !valid_access_times(bios_access_time) || !valid_access_times(cdrom_access_time) ||
++        !valid_access_times(spu_access_time))
++    {
++      return false;
++    }
++
++    m_exp1_access_time = exp1_access_time;
++    m_exp2_access_time = exp2_access_time;
++    m_bios_access_time = bios_access_time;
++    m_cdrom_access_time = cdrom_access_time;
++    m_spu_access_time = spu_access_time;
++  }
+   sw.DoBytes(g_ram, g_ram_size);
+   sw.DoBytes(g_bios, BIOS_SIZE);
+   sw.DoArray(m_MEMCTRL.regs, countof(m_MEMCTRL.regs));
+   sw.Do(&m_ram_size_reg);
+-  sw.Do(&m_tty_line_buffer);
++  // States used to hold the line being written to the debug port, which nothing shows
++  std::string tty_line;
++  sw.Do(&tty_line);
+   return !sw.HasError();
+ }
+ 
+@@ -714,14 +744,6 @@ static TickCount DoEXP2Access(uint32_t offset, uint32_t& value)
+ 
+     return m_exp2_access_time[static_cast<uint32_t>(size)];
+   }
+-  if (offset == 0x23 || offset == 0x80)
+-  {
+-    if (value == '\r') { }
+-    else if (value == '\n')
+-      m_tty_line_buffer.clear();
+-    else
+-      m_tty_line_buffer += static_cast<char>(static_cast<uint8_t>(value));
+-  }
+   return 0;
+ }
+ 
+@@ -744,6 +766,10 @@ ALWAYS_INLINE static TickCount DoUnknownEXPAccess(uint32_t address, uint32_t& va
+ template<MemoryAccessType type, MemoryAccessSize size>
+ ALWAYS_INLINE static TickCount DoMemoryControlAccess(uint32_t offset, uint32_t& value)
+ {
++  // The registers end before the range does.
++  if (offset >= sizeof(m_MEMCTRL.regs))
++    return DoInvalidAccess(type, size, MEMCTRL_BASE | offset, value);
++
+   if constexpr (type == MemoryAccessType::Read)
+   {
+     value = m_MEMCTRL.regs[FIXUP_WORD_OFFSET(size, offset) / 4];
+@@ -999,11 +1025,11 @@ ALWAYS_INLINE static TickCount DoDMAAccess(uint32_t offset, uint32_t& value)
+ namespace CPU {
+ 
+ template<bool add_ticks, bool icache_read = false, uint32_t word_count = 1, bool raise_exceptions>
+-ALWAYS_INLINE_RELEASE bool DoInstructionRead(PhysicalMemoryAddress address, void* data)
++ALWAYS_INLINE_RELEASE bool DoInstructionRead(VirtualMemoryAddress pc, void* data)
+ {
+   using namespace Bus;
+ 
+-  address &= PHYSICAL_MEMORY_ADDRESS_MASK;
++  const PhysicalMemoryAddress address = pc & PHYSICAL_MEMORY_ADDRESS_MASK;
+ 
+   if (address < RAM_MIRROR_END)
+   {
+@@ -1022,7 +1048,11 @@ ALWAYS_INLINE_RELEASE bool DoInstructionRead(PhysicalMemoryAddress address, void
+     return true;
+   }
+   if (raise_exceptions)
+-    CPU::RaiseException(address, Cop0Registers::CAUSE::MakeValueForException(Exception::IBE, false, false, 0));
++  {
++    // This fetches the first instruction of the handler, to where data points.
++    CPU::RaiseException(Cop0Registers::CAUSE::MakeValueForException(Exception::IBE, false, false, 0), pc);
++    return false;
++  }
+ 
+   std::memset(data, 0, sizeof(uint32_t) * word_count);
+   return false;
+diff --git a/src/core/bus.h b/src/core/bus.h
+index b24ef0b6..b89cab17 100644
+--- a/src/core/bus.h
++++ b/src/core/bus.h
+@@ -46,8 +46,8 @@ inline constexpr size_t
+ #endif
+   ;
+ 
+-inline constexpr uint32_t RAM_2MB_CODE_PAGE_COUNT = (RAM_2MB_SIZE + (HOST_PAGE_SIZE + 1)) / HOST_PAGE_SIZE,
+-                     RAM_8MB_CODE_PAGE_COUNT = (RAM_8MB_SIZE + (HOST_PAGE_SIZE + 1)) / HOST_PAGE_SIZE,
++inline constexpr uint32_t RAM_2MB_CODE_PAGE_COUNT = RAM_2MB_SIZE / HOST_PAGE_SIZE,
++                     RAM_8MB_CODE_PAGE_COUNT = RAM_8MB_SIZE / HOST_PAGE_SIZE,
+ 
+                      FASTMEM_LUT_NUM_PAGES = 0x100000, // 0x100000000 >> 12
+   FASTMEM_LUT_NUM_SLOTS = FASTMEM_LUT_NUM_PAGES * 2;
+diff --git a/src/core/cdrom.cpp b/src/core/cdrom.cpp
+index 7df54bd8..c2d78331 100644
+--- a/src/core/cdrom.cpp
++++ b/src/core/cdrom.cpp
+@@ -303,6 +303,8 @@ bool CDROM::DoState(StateWrapper& sw)
+ 
+     if (m_reader.HasMedia())
+       m_reader.QueueReadSector(m_requested_lba);
++    else if (IsSeeking() || IsReadingOrPlaying())
++      return false; // there is nothing to read
+     UpdateCommandEvent();
+     m_drive_event->SetState(!IsDriveIdle());
+ 
+@@ -623,21 +625,21 @@ void CDROM::DeliverAsyncInterrupt()
+ 
+ void CDROM::SendACKAndStat()
+ {
+-  m_response_fifo.Push(m_secondary_status.bits);
++  PushResponse(&m_response_fifo, m_secondary_status.bits);
+   SetInterrupt(Interrupt::ACK);
+ }
+ 
+ void CDROM::SendErrorResponse(uint8_t stat_bits /* = STAT_ERROR */, uint8_t reason /* = 0x80 */)
+ {
+-  m_response_fifo.Push(m_secondary_status.bits | stat_bits);
+-  m_response_fifo.Push(reason);
++  PushResponse(&m_response_fifo, m_secondary_status.bits | stat_bits);
++  PushResponse(&m_response_fifo, reason);
+   SetInterrupt(Interrupt::Error);
+ }
+ 
+ void CDROM::SendAsyncErrorResponse(uint8_t stat_bits /* = STAT_ERROR */, uint8_t reason /* = 0x80 */)
+ {
+-  m_async_response_fifo.Push(m_secondary_status.bits | stat_bits);
+-  m_async_response_fifo.Push(reason);
++  PushResponse(&m_async_response_fifo, m_secondary_status.bits | stat_bits);
++  PushResponse(&m_async_response_fifo, reason);
+   SetAsyncInterrupt(Interrupt::Error);
+ }
+ 
+@@ -1212,6 +1214,7 @@ void CDROM::ExecuteCommand(TickCount ticks_late)
+       SoftReset(ticks_late);
+ 
+       QueueCommandSecondResponse(Command::Reset, RESET_TICKS);
++      EndCommand();
+       return;
+     }
+     break;
+@@ -1288,14 +1291,14 @@ void CDROM::ExecuteCommand(TickCount ticks_late)
+         else
+           UpdatePhysicalPosition(false);
+ 
+-        m_response_fifo.Push(m_last_subq.track_number_bcd);
+-        m_response_fifo.Push(m_last_subq.index_number_bcd);
+-        m_response_fifo.Push(m_last_subq.relative_minute_bcd);
+-        m_response_fifo.Push(m_last_subq.relative_second_bcd);
+-        m_response_fifo.Push(m_last_subq.relative_frame_bcd);
+-        m_response_fifo.Push(m_last_subq.absolute_minute_bcd);
+-        m_response_fifo.Push(m_last_subq.absolute_second_bcd);
+-        m_response_fifo.Push(m_last_subq.absolute_frame_bcd);
++        PushResponse(&m_response_fifo, m_last_subq.track_number_bcd);
++        PushResponse(&m_response_fifo, m_last_subq.index_number_bcd);
++        PushResponse(&m_response_fifo, m_last_subq.relative_minute_bcd);
++        PushResponse(&m_response_fifo, m_last_subq.relative_second_bcd);
++        PushResponse(&m_response_fifo, m_last_subq.relative_frame_bcd);
++        PushResponse(&m_response_fifo, m_last_subq.absolute_minute_bcd);
++        PushResponse(&m_response_fifo, m_last_subq.absolute_second_bcd);
++        PushResponse(&m_response_fifo, m_last_subq.absolute_frame_bcd);
+         SetInterrupt(Interrupt::ACK);
+       }
+ 
+@@ -1307,9 +1310,9 @@ void CDROM::ExecuteCommand(TickCount ticks_late)
+     {
+       if (CanReadMedia())
+       {
+-        m_response_fifo.Push(m_secondary_status.bits);
+-        m_response_fifo.Push(BinaryToBCD(static_cast<uint8_t>(m_reader.GetMedia()->GetFirstTrackNumber())));
+-        m_response_fifo.Push(BinaryToBCD(static_cast<uint8_t>(m_reader.GetMedia()->GetLastTrackNumber())));
++        PushResponse(&m_response_fifo, m_secondary_status.bits);
++        PushResponse(&m_response_fifo, BinaryToBCD(static_cast<uint8_t>(m_reader.GetMedia()->GetFirstTrackNumber())));
++        PushResponse(&m_response_fifo, BinaryToBCD(static_cast<uint8_t>(m_reader.GetMedia()->GetLastTrackNumber())));
+         SetInterrupt(Interrupt::ACK);
+       }
+       else
+@@ -1341,9 +1344,9 @@ void CDROM::ExecuteCommand(TickCount ticks_late)
+         else
+           pos = m_reader.GetMedia()->GetTrackStartMSFPosition(track);
+ 
+-        m_response_fifo.Push(m_secondary_status.bits);
+-        m_response_fifo.Push(BinaryToBCD(static_cast<uint8_t>(pos.minute)));
+-        m_response_fifo.Push(BinaryToBCD(static_cast<uint8_t>(pos.second)));
++        PushResponse(&m_response_fifo, m_secondary_status.bits);
++        PushResponse(&m_response_fifo, BinaryToBCD(static_cast<uint8_t>(pos.minute)));
++        PushResponse(&m_response_fifo, BinaryToBCD(static_cast<uint8_t>(pos.second)));
+ 
+         SetInterrupt(Interrupt::ACK);
+       }
+@@ -1354,11 +1357,11 @@ void CDROM::ExecuteCommand(TickCount ticks_late)
+ 
+     case Command::Getparam:
+     {
+-      m_response_fifo.Push(m_secondary_status.bits);
+-      m_response_fifo.Push(m_mode.bits);
+-      m_response_fifo.Push(0);
+-      m_response_fifo.Push(m_xa_filter_file_number);
+-      m_response_fifo.Push(m_xa_filter_channel_number);
++      PushResponse(&m_response_fifo, m_secondary_status.bits);
++      PushResponse(&m_response_fifo, m_mode.bits);
++      PushResponse(&m_response_fifo, 0);
++      PushResponse(&m_response_fifo, m_xa_filter_file_number);
++      PushResponse(&m_response_fifo, m_xa_filter_channel_number);
+       SetInterrupt(Interrupt::ACK);
+       EndCommand();
+     }
+@@ -1399,7 +1402,7 @@ void CDROM::ExecuteTestCommand(uint8_t subcommand)
+     case 0x04: // Reset SCEx counters
+     {
+       m_secondary_status.motor_on = true;
+-      m_response_fifo.Push(m_secondary_status.bits);
++      PushResponse(&m_response_fifo, m_secondary_status.bits);
+       SetInterrupt(Interrupt::ACK);
+       EndCommand();
+       return;
+@@ -1407,9 +1410,9 @@ void CDROM::ExecuteTestCommand(uint8_t subcommand)
+ 
+     case 0x05: // Read SCEx counters
+     {
+-      m_response_fifo.Push(m_secondary_status.bits);
+-      m_response_fifo.Push(0); // # of TOC reads?
+-      m_response_fifo.Push(0); // # of SCEx strings received
++      PushResponse(&m_response_fifo, m_secondary_status.bits);
++      PushResponse(&m_response_fifo, 0); // # of TOC reads?
++      PushResponse(&m_response_fifo, 0); // # of SCEx strings received
+       SetInterrupt(Interrupt::ACK);
+       EndCommand();
+       return;
+@@ -1652,8 +1655,12 @@ void CDROM::BeginPlaying(uint8_t track, TickCount ticks_late /* = 0 */, bool aft
+     // play specific track?
+     if (track > m_reader.GetMedia()->GetTrackCount())
+     {
+-      // restart current track
+-      track = static_cast<uint8_t>(m_reader.GetMedia()->GetTrackNumber());
++      // Restart the track the drive is at. The image's own position is ahead of it, maybe in the lead-out, and belongs to
++      // the thread that reads.
++      const CDImage* media = m_reader.GetMedia();
++      track = static_cast<uint8_t>(media->GetTrackCount());
++      while (track > 1 && media->GetTrack(track).start_lba > m_current_lba)
++        track--;
+     }
+ 
+     m_setloc_position = m_reader.GetMedia()->GetTrackStartMSFPosition(track);
+@@ -1708,8 +1715,10 @@ void CDROM::BeginSeeking(bool logical, bool read_after_seek, bool play_after_see
+ 
+ void CDROM::UpdatePositionWhileSeeking()
+ {
+-  const float completed_frac = 1.0f - (static_cast<float>(m_drive_event->GetTicksUntilNextExecution()) /
+-                                       static_cast<float>(m_drive_event->GetInterval()));
++  // a speed change during the seek leaves more ticks than its interval has
++  const TickCount interval = std::max<TickCount>(m_drive_event->GetInterval(), 1);
++  const TickCount remaining = std::clamp<TickCount>(m_drive_event->GetTicksUntilNextExecution(), 0, interval);
++  const float completed_frac = 1.0f - (static_cast<float>(remaining) / static_cast<float>(interval));
+ 
+   CDImage::LBA current_lba;
+   if (m_seek_end_lba > m_seek_start_lba)
+@@ -1912,7 +1921,7 @@ void CDROM::DoSeekComplete(TickCount ticks_late)
+     else
+     {
+       m_secondary_status.ClearActiveBits();
+-      m_async_response_fifo.Push(m_secondary_status.bits);
++      PushResponse(&m_async_response_fifo, m_secondary_status.bits);
+       SetAsyncInterrupt(Interrupt::Complete);
+     }
+   }
+@@ -1939,7 +1948,7 @@ void CDROM::DoStatSecondResponse()
+   }
+ 
+   m_async_response_fifo.Clear();
+-  m_async_response_fifo.Push(m_secondary_status.bits);
++  PushResponse(&m_async_response_fifo, m_secondary_status.bits);
+   SetAsyncInterrupt(Interrupt::Complete);
+ }
+ 
+@@ -1952,7 +1961,7 @@ void CDROM::DoChangeSessionComplete()
+   m_async_response_fifo.Clear();
+   if (m_async_command_parameter == 0x01)
+   {
+-    m_async_response_fifo.Push(m_secondary_status.bits);
++    PushResponse(&m_async_response_fifo, m_secondary_status.bits);
+     SetAsyncInterrupt(Interrupt::Complete);
+   }
+   else
+@@ -2004,10 +2013,10 @@ void CDROM::DoIDRead()
+   }
+ 
+   m_async_response_fifo.Clear();
+-  m_async_response_fifo.Push(stat_byte);
+-  m_async_response_fifo.Push(flags_byte);
+-  m_async_response_fifo.Push(0x20); // TODO: Disc type from TOC
+-  m_async_response_fifo.Push(0x00); // TODO: Session info?
++  PushResponse(&m_async_response_fifo, stat_byte);
++  PushResponse(&m_async_response_fifo, flags_byte);
++  PushResponse(&m_async_response_fifo, 0x20); // TODO: Disc type from TOC
++  PushResponse(&m_async_response_fifo, 0x00); // TODO: Session info?
+ 
+   static constexpr uint32_t REGION_STRING_LENGTH = 4;
+   static constexpr std::array<std::array<uint8_t, REGION_STRING_LENGTH>, static_cast<size_t>(DiscRegion::Count)>
+@@ -2020,7 +2029,7 @@ void CDROM::DoIDRead()
+ void CDROM::StopReadingWithDataEnd()
+ {
+   ClearAsyncInterrupt();
+-  m_async_response_fifo.Push(m_secondary_status.bits);
++  PushResponse(&m_async_response_fifo, m_secondary_status.bits);
+   SetAsyncInterrupt(Interrupt::DataEnd);
+ 
+   m_secondary_status.ClearActiveBits();
+@@ -2153,7 +2162,7 @@ void CDROM::ProcessDataSector(const uint8_t* raw_sector, const CDImage::SubChann
+   if (HasPendingAsyncInterrupt())
+     ClearAsyncInterrupt();
+ 
+-  m_async_response_fifo.Push(m_secondary_status.bits);
++  PushResponse(&m_async_response_fifo, m_secondary_status.bits);
+   SetAsyncInterrupt(Interrupt::DataReady);
+ }
+ 
+@@ -2362,28 +2371,28 @@ void CDROM::ProcessCDDASector(const uint8_t* raw_sector, const CDImage::SubChann
+       m_last_cdda_report_frame_nibble = frame_nibble;
+ 
+       ClearAsyncInterrupt();
+-      m_async_response_fifo.Push(m_secondary_status.bits);
+-      m_async_response_fifo.Push(subq.track_number_bcd);
+-      m_async_response_fifo.Push(subq.index_number_bcd);
++      PushResponse(&m_async_response_fifo, m_secondary_status.bits);
++      PushResponse(&m_async_response_fifo, subq.track_number_bcd);
++      PushResponse(&m_async_response_fifo, subq.index_number_bcd);
+       if (subq.absolute_frame_bcd & 0x10)
+       {
+-        m_async_response_fifo.Push(subq.relative_minute_bcd);
+-        m_async_response_fifo.Push(0x80 | subq.relative_second_bcd);
+-        m_async_response_fifo.Push(subq.relative_frame_bcd);
++        PushResponse(&m_async_response_fifo, subq.relative_minute_bcd);
++        PushResponse(&m_async_response_fifo, 0x80 | subq.relative_second_bcd);
++        PushResponse(&m_async_response_fifo, subq.relative_frame_bcd);
+       }
+       else
+       {
+-        m_async_response_fifo.Push(subq.absolute_minute_bcd);
+-        m_async_response_fifo.Push(subq.absolute_second_bcd);
+-        m_async_response_fifo.Push(subq.absolute_frame_bcd);
++        PushResponse(&m_async_response_fifo, subq.absolute_minute_bcd);
++        PushResponse(&m_async_response_fifo, subq.absolute_second_bcd);
++        PushResponse(&m_async_response_fifo, subq.absolute_frame_bcd);
+       }
+ 
+       const uint8_t channel = subq.absolute_second_bcd & 1u;
+       const int16_t peak_volume = std::min<int16_t>(GetPeakVolume(raw_sector, channel), 32767);
+       const uint16_t peak_value = (static_cast<uint16_t>(channel) << 15) | peak_volume;
+ 
+-      m_async_response_fifo.Push(static_cast<uint8_t>(peak_value));      // peak low
+-      m_async_response_fifo.Push(static_cast<uint8_t>(peak_value >> 8)); // peak high
++      PushResponse(&m_async_response_fifo, static_cast<uint8_t>(peak_value));      // peak low
++      PushResponse(&m_async_response_fifo, static_cast<uint8_t>(peak_value >> 8)); // peak high
+       SetAsyncInterrupt(Interrupt::DataReady);
+     }
+   }
+@@ -2429,7 +2438,7 @@ void CDROM::LoadDataFIFO()
+   SectorBuffer& next_sb = m_sector_buffers[m_current_write_sector_buffer];
+   if (next_sb.size > 0)
+   {
+-    m_async_response_fifo.Push(m_secondary_status.bits);
++    PushResponse(&m_async_response_fifo, m_secondary_status.bits);
+     SetAsyncInterrupt(Interrupt::DataReady);
+   }
+ }
+diff --git a/src/core/cdrom.h b/src/core/cdrom.h
+index 28d2acc7..8ad1c813 100644
+--- a/src/core/cdrom.h
++++ b/src/core/cdrom.h
+@@ -242,6 +242,14 @@ private:
+     return static_cast<int16_t>((volume < -0x8000) ? -0x8000 : ((volume > 0x7FFF) ? 0x7FFF : volume));
+   }
+ 
++  /* Responses nobody reads push the oldest bytes out. */
++  static void PushResponse(InlineFIFOQueue<uint8_t, RESPONSE_FIFO_SIZE>* fifo, uint8_t value)
++  {
++    if (fifo->IsFull())
++      fifo->RemoveOne();
++    fifo->Push(value);
++  }
++
+   void SetInterrupt(Interrupt interrupt);
+   void SetAsyncInterrupt(Interrupt interrupt);
+   void ClearAsyncInterrupt();
+diff --git a/src/core/cdrom_async_reader.cpp b/src/core/cdrom_async_reader.cpp
+index 598bc8f4..8ddaddec 100644
+--- a/src/core/cdrom_async_reader.cpp
++++ b/src/core/cdrom_async_reader.cpp
+@@ -175,6 +175,9 @@ void CDROMAsyncReader::QueueReadSector(CDImage::LBA lba)
+ 
+ bool CDROMAsyncReader::ReadSectorUncached(CDImage::LBA lba, CDImage::SubChannelQ* subq, SectorBuffer* data)
+ {
++  if (!m_media)
++    return false;
++
+   if (!IsUsingThread())
+     return InternalReadSectorUncached(lba, subq, data);
+ 
+diff --git a/src/core/cpu_code_cache.h b/src/core/cpu_code_cache.h
+index 89c25770..0caf379a 100644
+--- a/src/core/cpu_code_cache.h
++++ b/src/core/cpu_code_cache.h
+@@ -93,7 +93,8 @@ struct CodeBlock
+   uint32_t GetPC() const { return key.GetPC(); }
+   uint32_t GetSizeInBytes() const { return static_cast<uint32_t>(instructions.size()) * sizeof(Instruction); }
+   uint32_t GetStartPageIndex() const { return (key.GetPCPhysicalAddress() / HOST_PAGE_SIZE); }
+-  uint32_t GetEndPageIndex() const { return ((key.GetPCPhysicalAddress() + GetSizeInBytes()) / HOST_PAGE_SIZE); }
++  /* The page of the last instruction. */
++  uint32_t GetEndPageIndex() const { return ((key.GetPCPhysicalAddress() + GetSizeInBytes() - 1u) / HOST_PAGE_SIZE); }
+   bool IsInRAM() const
+   {
+     // TODO: Constant
+diff --git a/src/core/gpu.cpp b/src/core/gpu.cpp
+index cb43483f..05d41218 100644
+--- a/src/core/gpu.cpp
++++ b/src/core/gpu.cpp
+@@ -291,6 +291,10 @@ bool GPU::DoState(StateWrapper& sw, HostDisplayTexture** host_texture, bool upda
+ 
+   if (sw.IsReading())
+   {
++    /* A readback in progress takes its words from the VRAM copy on this side, as GP0(C0h) leaves it. */
++    if (m_blitter_state == BlitterState::ReadingVRAM)
++      ReadVRAM(0, 0, VRAM_WIDTH, VRAM_HEIGHT);
++
+     UpdateCRTCConfig();
+     if (update_display)
+       UpdateDisplay();
+@@ -1353,8 +1357,10 @@ void GPU::UpdateVRAM(uint32_t x, uint32_t y, uint32_t width, uint32_t height, co
+       {
+         // TODO: Handle unaligned reads...
+         uint16_t* pixel_ptr = &dst_row_ptr[(x + col++) % VRAM_WIDTH];
++        /* A protected pixel uses up its word of the image all the same. */
++        const uint16_t src_pixel = *(src_ptr++);
+         if (((*pixel_ptr) & mask_and) == 0)
+-          *pixel_ptr = *(src_ptr++) | mask_or;
++          *pixel_ptr = src_pixel | mask_or;
+       }
+     }
+   }
+diff --git a/src/core/gpu_commands.cpp b/src/core/gpu_commands.cpp
+index 3e2732a8..f083b000 100644
+--- a/src/core/gpu_commands.cpp
++++ b/src/core/gpu_commands.cpp
+@@ -411,7 +411,7 @@ bool GPU::HandleRenderPolyLineCommand()
+ {
+   // always read the first two vertices, we test for the terminator after that
+   const GPURenderCommand rc{FifoPeek(0)};
+-  const uint32_t min_words = rc.shading_enable ? 3 : 4;
++  const uint32_t min_words = rc.shading_enable ? 4 : 3;
+   CHECK_COMMAND_SIZE(min_words);
+ 
+   if (IsInterlacedRenderingEnabled() && IsCRTCScanlinePending())
+diff --git a/src/core/gpu_hw.cpp b/src/core/gpu_hw.cpp
+index 99582d73..4c24a960 100644
+--- a/src/core/gpu_hw.cpp
++++ b/src/core/gpu_hw.cpp
+@@ -1103,6 +1103,14 @@ Common::Rectangle<uint32_t> GPU_HW::GetVRAMTransferBounds(uint32_t x, uint32_t y
+   return out_rc;
+ }
+ 
++Common::Rectangle<uint32_t> GPU_HW::GetVRAMReadBounds(uint32_t x, uint32_t y, uint32_t width, uint32_t height) const
++{
++  Common::Rectangle<uint32_t> out_rc = GetVRAMTransferBounds(x, y, width, height);
++  out_rc.left &= ~1u;
++  out_rc.right = (out_rc.right + 1u) & ~1u;
++  return out_rc;
++}
++
+ GPU_HW::VRAMWriteUBOData GPU_HW::GetVRAMWriteUBOData(uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint32_t buffer_offset,
+                                                      bool set_mask, bool check_mask) const
+ {
+@@ -1200,15 +1208,22 @@ void GPU_HW::EnsureVertexBufferSpaceForCurrentCommand()
+ 
+ void GPU_HW::ResetBatchVertexDepth()
+ {
+-  if (m_pgxp_depth_buffer)
+-    return;
+-
+   FlushRender();
+-  UpdateDepthBufferFromMaskBit();
++
++  // the depth buffer has no mask bits in it with PGXP depth
++  if (!m_pgxp_depth_buffer)
++    UpdateDepthBufferFromMaskBit();
+ 
+   m_current_depth = 1;
+ }
+ 
++void GPU_HW::NextVertexDepth()
++{
++  if (m_current_depth >= static_cast<int32_t>(MAX_BATCH_VERTEX_COUNTER_IDS))
++    ResetBatchVertexDepth();
++  m_current_depth++;
++}
++
+ void GPU_HW::UpdateSoftwareRenderer(bool copy_vram_from_hw)
+ {
+   const bool current_enabled = (m_sw_renderer != nullptr);
+@@ -1253,7 +1268,7 @@ void GPU_HW::FillBackendCommandParameters(GPUBackendCommand* cmd) const
+   cmd->params.check_mask_before_draw = m_GPUSTAT.check_mask_before_draw;
+   cmd->params.set_mask_while_drawing = m_GPUSTAT.set_mask_while_drawing;
+   cmd->params.active_line_lsb = m_crtc_state.active_line_lsb;
+-  cmd->params.interlaced_rendering = m_GPUSTAT.SkipDrawingToActiveField();
++  cmd->params.interlaced_rendering = IsInterlacedRenderingEnabled();
+ }
+ 
+ void GPU_HW::FillDrawCommand(GPUBackendDrawCommand* cmd, GPURenderCommand rc) const
+@@ -1313,8 +1328,7 @@ void GPU_HW::CopySoftwareRendererVRAM(uint32_t src_x, uint32_t src_y, uint32_t d
+ 
+ void GPU_HW::FillVRAM(uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint32_t color)
+ {
+-  IncludeVRAMDirtyRectangle(
+-    Common::Rectangle<uint32_t>::FromExtents(x, y, width, height).Clamped(0, 0, VRAM_WIDTH, VRAM_HEIGHT));
++  IncludeVRAMDirtyRectangle(GetVRAMTransferBounds(x, y, width, height));
+ }
+ 
+ void GPU_HW::UpdateVRAM(uint32_t x, uint32_t y, uint32_t width, uint32_t height, const void* data, bool set_mask, bool check_mask)
+@@ -1322,22 +1336,13 @@ void GPU_HW::UpdateVRAM(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+   IncludeVRAMDirtyRectangle(Common::Rectangle<uint32_t>::FromExtents(x, y, width, height));
+ 
+   if (check_mask)
+-  {
+-    // set new vertex counter since we want this to take into consideration previous masked pixels
+-    m_current_depth++;
+-  }
++    NextVertexDepth();
+ }
+ 
+ void GPU_HW::CopyVRAM(uint32_t src_x, uint32_t src_y, uint32_t dst_x, uint32_t dst_y, uint32_t width, uint32_t height)
+ {
+   IncludeVRAMDirtyRectangle(
+     Common::Rectangle<uint32_t>::FromExtents(dst_x, dst_y, width, height).Clamped(0, 0, VRAM_WIDTH, VRAM_HEIGHT));
+-
+-  if (m_GPUSTAT.check_mask_before_draw)
+-  {
+-    // set new vertex counter since we want this to take into consideration previous masked pixels
+-    m_current_depth++;
+-  }
+ }
+ 
+ void GPU_HW::DispatchRenderCommand()
+diff --git a/src/core/gpu_hw.h b/src/core/gpu_hw.h
+index 3741e75c..2fcd169c 100644
+--- a/src/core/gpu_hw.h
++++ b/src/core/gpu_hw.h
+@@ -334,6 +334,9 @@ protected:
+   void EnsureVertexBufferSpaceForCurrentCommand();
+   void ResetBatchVertexDepth();
+ 
++  /// Gives what is written next a depth of its own, so that it stays off the masked pixels written before it.
++  void NextVertexDepth();
++
+   /// Returns the value to be written to the depth buffer for the current operation for mask bit emulation.
+   ALWAYS_INLINE float GetCurrentNormalizedVertexDepth() const
+   {
+@@ -470,6 +473,9 @@ protected:
+   /// Computes the area affected by a VRAM transfer, including wrap-around of X.
+   Common::Rectangle<uint32_t> GetVRAMTransferBounds(uint32_t x, uint32_t y, uint32_t width, uint32_t height) const;
+ 
++  /// The same for reading VRAM back, which goes by two pixels at a time: the area starts and ends on such a pair.
++  Common::Rectangle<uint32_t> GetVRAMReadBounds(uint32_t x, uint32_t y, uint32_t width, uint32_t height) const;
++
+   /// Returns true if the VRAM copy shader should be used (oversized copies, masking).
+   bool UseVRAMCopyShader(uint32_t src_x, uint32_t src_y, uint32_t dst_x, uint32_t dst_y, uint32_t width, uint32_t height) const;
+ 
+diff --git a/src/core/gpu_hw_opengl.cpp b/src/core/gpu_hw_opengl.cpp
+index 8e976dae..af96d5cd 100644
+--- a/src/core/gpu_hw_opengl.cpp
++++ b/src/core/gpu_hw_opengl.cpp
+@@ -571,6 +571,8 @@ GPU_HW_OpenGL::~GPU_HW_OpenGL()
+   // Destroy objects which don't have destructors to clean them up
+   if (m_vram_fbo_id != 0)
+     glDeleteFramebuffers(1, &m_vram_fbo_id);
++  if (m_state_copy_fbo_id != 0)
++    glDeleteFramebuffers(1, &m_state_copy_fbo_id);
+   if (m_vao_id != 0)
+     glDeleteVertexArrays(1, &m_vao_id);
+   if (m_attributeless_vao_id != 0)
+@@ -1805,7 +1807,7 @@ void GPU_HW_OpenGL::UpdateDisplay()
+       const uint32_t scaled_flipped_vram_offset_y = m_vram_texture.GetHeight() - scaled_vram_offset_y -
+                                                reinterpret_field_offset - (scaled_display_height >> height_div2);
+       const uint32_t reinterpret_start_x = m_crtc_state.regs.X * resolution_scale;
+-      const uint32_t reinterpret_crop_left = (m_crtc_state.display_vram_left - m_crtc_state.regs.X) * resolution_scale;
++      const uint32_t reinterpret_crop_left = ((m_crtc_state.display_vram_left - m_crtc_state.regs.X) & VRAM_WIDTH_MASK) * resolution_scale;
+       // 6 DWORDs to match the post-RESOLUTION_SCALE-refactor display_ps
+       // cbuffer (u_vram_offset.xy, u_crop_left, u_field_offset,
+       // u_resolution_scale, u_pad0). m_resolution_scale is pushed,
+@@ -1855,8 +1857,8 @@ void GPU_HW_OpenGL::ReadVRAM(uint32_t x, uint32_t y, uint32_t width, uint32_t he
+   }
+ 
+   // Get bounds with wrap-around handled.
+-  const Common::Rectangle<uint32_t> copy_rect = GetVRAMTransferBounds(x, y, width, height);
+-  const uint32_t encoded_width = (copy_rect.GetWidth() + 1) / 2;
++  const Common::Rectangle<uint32_t> copy_rect = GetVRAMReadBounds(x, y, width, height);
++  const uint32_t encoded_width = copy_rect.GetWidth() / 2;
+   const uint32_t encoded_height = copy_rect.GetHeight();
+ 
+   // Encode the 24-bit texture as 16-bit.
+@@ -1894,8 +1896,8 @@ void GPU_HW_OpenGL::FillVRAM(uint32_t x, uint32_t y, uint32_t width, uint32_t he
+ 
+   const Common::Rectangle<uint32_t> bounds(GetVRAMTransferBounds(x, y, width, height));
+   glScissor(bounds.left * m_resolution_scale,
+-            m_vram_texture.GetHeight() - (bounds.top * m_resolution_scale) - (height * m_resolution_scale),
+-            width * m_resolution_scale, height * m_resolution_scale);
++            m_vram_texture.GetHeight() - (bounds.bottom * m_resolution_scale),
++            bounds.GetWidth() * m_resolution_scale, bounds.GetHeight() * m_resolution_scale);
+ 
+   // fast path when not using interlaced rendering
+   const bool wrapped = IsVRAMFillOversized(x, y, width, height);
+@@ -1905,7 +1907,8 @@ void GPU_HW_OpenGL::FillVRAM(uint32_t x, uint32_t y, uint32_t width, uint32_t he
+     const auto [r, g, b, a] =
+       RGBA8ToFloat(m_true_color ? color : VRAMRGBA5551ToRGBA8888(VRAMRGBA8888ToRGBA5551(color)));
+     glClearColor(r, g, b, a);
+-    IsGLES() ? glClearDepthf(a) : glClearDepth(a);
++    const float depth = m_pgxp_depth_buffer ? 1.0f : a;
++    IsGLES() ? glClearDepthf(depth) : glClearDepth(depth);
+     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+     SetScissorFromDrawingArea();
+   }
+@@ -2058,9 +2061,10 @@ void GPU_HW_OpenGL::CopyVRAM(uint32_t src_x, uint32_t src_y, uint32_t dst_x, uin
+       UpdateVRAMReadTexture();
+     IncludeVRAMDirtyRectangle(dst_bounds);
+ 
+-    VRAMCopyUBOData uniforms = GetVRAMCopyUBOData(src_x, src_y, dst_x, dst_y, width, height);
+-    uniforms.u_src_y = m_vram_texture.GetHeight() - uniforms.u_src_y - uniforms.u_height;
+-    uniforms.u_dst_y = m_vram_texture.GetHeight() - uniforms.u_dst_y - uniforms.u_height;
++    if (m_GPUSTAT.check_mask_before_draw)
++      NextVertexDepth();
++
++    const VRAMCopyUBOData uniforms = GetVRAMCopyUBOData(src_x, src_y, dst_x, dst_y, width, height);
+     UploadUniformBuffer(&uniforms, sizeof(uniforms));
+ 
+     glDisable(GL_SCISSOR_TEST);
+@@ -2078,9 +2082,6 @@ void GPU_HW_OpenGL::CopyVRAM(uint32_t src_x, uint32_t src_y, uint32_t dst_x, uin
+ 
+     RestoreGraphicsAPIState();
+ 
+-    if (m_GPUSTAT.check_mask_before_draw)
+-      m_current_depth++;
+-
+     return;
+   }
+ 
+@@ -2181,11 +2182,8 @@ void GPU_HW_OpenGL::UpdateDepthBufferFromMaskBit()
+   glBindVertexArray(m_attributeless_vao_id);
+   glDrawArrays(GL_TRIANGLES, 0, 3);
+ 
+-  glBindVertexArray(m_vao_id);
+   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+-  glEnable(GL_SCISSOR_TEST);
+-
+-  m_vram_read_texture.Bind();
++  RestoreGraphicsAPIState();
+ }
+ 
+ void GPU_HW_OpenGL::ClearDepthBuffer()
+diff --git a/src/core/gpu_hw_shadergen.cpp b/src/core/gpu_hw_shadergen.cpp
+index 1e1bf31b..9f2f5fd3 100644
+--- a/src/core/gpu_hw_shadergen.cpp
++++ b/src/core/gpu_hw_shadergen.cpp
+@@ -1583,7 +1583,7 @@ std::string GPU_HW_ShaderGen::GenerateVRAMCopyFragmentShader()
+   DeclareFragmentEntryPoint(ss, 0, 1, {}, true, 1, true, false, false, msaa);
+   ss << R"(
+ {
+-  uint2 dst_coords = uint2(v_pos.xy);
++  uint2 dst_coords = uint2(uint(v_pos.x), fixYCoord(uint(v_pos.y)));
+ 
+   // make sure it's not oversized and out of range
+   if ((dst_coords.x < u_dst_coords.x && dst_coords.x >= u_end_coords.x) ||
+@@ -1599,6 +1599,7 @@ std::string GPU_HW_ShaderGen::GenerateVRAMCopyFragmentShader()
+ 
+   // find the source coordinates to copy from
+   uint2 src_coords = (u_src_coords + offset) % VRAM_SIZE;
++  src_coords.y = fixYCoord(src_coords.y);
+ 
+   // sample and apply mask bit
+ #if MSAA_COPY
+@@ -1608,7 +1609,7 @@ std::string GPU_HW_ShaderGen::GenerateVRAMCopyFragmentShader()
+ #endif
+   o_col0 = float4(color.xyz, u_set_mask_bit ? 1.0 : color.a);
+ #if !PGXP_DEPTH
+-  o_depth = (u_set_mask_bit ? 1.0f : ((o_col0.a == 1.0) ? u_depth_value : 0.0));
++  o_depth = (o_col0.a == 1.0) ? u_depth_value : 0.0;
+ #else
+   o_depth = 1.0f;
+ #endif
+diff --git a/src/core/gpu_sw.cpp b/src/core/gpu_sw.cpp
+index b3e2428b..4cc05f1f 100644
+--- a/src/core/gpu_sw.cpp
++++ b/src/core/gpu_sw.cpp
+@@ -438,7 +438,9 @@ void GPU_SW::CopyOut24Bit(uint32_t src_x, uint32_t src_y, uint32_t skip_x, uint3
+   const uint32_t rows = height >> interlaced_shift;
+   dst_stride <<= interlaced_shift;
+ 
+-  if ((src_x + width) <= VRAM_WIDTH && (src_y + (rows << interleaved_shift)) <= VRAM_HEIGHT)
++  /* Three bytes a pixel: the line is half as long again in VRAM as on screen. */
++  if ((src_x + (((skip_x + width) * 3 + 1) / 2)) <= VRAM_WIDTH &&
++      (src_y + (rows << interleaved_shift)) <= VRAM_HEIGHT)
+   {
+     const uint8_t* src_ptr = reinterpret_cast<const uint8_t*>(&m_vram_ptr[src_y * VRAM_WIDTH + src_x]) + (skip_x * 3);
+     const uint32_t src_stride = (VRAM_WIDTH << interleaved_shift) * sizeof(uint16_t);
+@@ -508,7 +510,7 @@ void GPU_SW::CopyOut24Bit(uint32_t src_x, uint32_t src_y, uint32_t skip_x, uint3
+         const uint32_t offset = (src_x + (((skip_x + col) * 3) / 2));
+         const uint16_t s0 = src_row_ptr[offset % VRAM_WIDTH];
+         const uint16_t s1 = src_row_ptr[(offset + 1) % VRAM_WIDTH];
+-        const uint8_t shift = static_cast<uint8_t>(col & 1u) * 8;
++        const uint8_t shift = static_cast<uint8_t>((skip_x + col) & 1u) * 8;
+         const uint32_t rgb = (((static_cast<uint32_t>(s1) << 16) | static_cast<uint32_t>(s0)) >> shift);
+ 
+         if constexpr (display_format == HostDisplayPixelFormat::RGBA8)
+@@ -521,11 +523,11 @@ void GPU_SW::CopyOut24Bit(uint32_t src_x, uint32_t src_y, uint32_t skip_x, uint3
+         }
+         else if constexpr (display_format == HostDisplayPixelFormat::RGB565)
+         {
+-          *(dst_row_ptr++) = ((rgb >> 3) & 0x1F) | (((rgb >> 10) << 5) & 0x7E0) | (((rgb >> 19) << 11) & 0x3E0000);
++          *(dst_row_ptr++) = ((rgb << 8) & 0xF800) | ((rgb >> 5) & 0x7E0) | ((rgb >> 19) & 0x1F);
+         }
+         else if constexpr (display_format == HostDisplayPixelFormat::RGBA5551)
+         {
+-          *(dst_row_ptr++) = ((rgb >> 3) & 0x1F) | (((rgb >> 11) << 5) & 0x3E0) | (((rgb >> 19) << 10) & 0x1F0000);
++          *(dst_row_ptr++) = ((rgb << 7) & 0x7C00) | ((rgb >> 6) & 0x3E0) | ((rgb >> 19) & 0x1F);
+         }
+       }
+ 
+@@ -599,7 +601,7 @@ void GPU_SW::UpdateDisplay()
+       if (m_GPUSTAT.display_area_color_depth_24)
+       {
+         CopyOut24Bit(m_24bit_display_format, m_crtc_state.regs.X, vram_offset_y + field,
+-                     m_crtc_state.display_vram_left - m_crtc_state.regs.X, display_width, display_height, field, true,
++                     (m_crtc_state.display_vram_left - m_crtc_state.regs.X) & VRAM_WIDTH_MASK, display_width, display_height, field, true,
+                      m_GPUSTAT.vertical_resolution);
+       }
+       else
+@@ -613,7 +615,7 @@ void GPU_SW::UpdateDisplay()
+       if (m_GPUSTAT.display_area_color_depth_24)
+       {
+         CopyOut24Bit(m_24bit_display_format, m_crtc_state.regs.X, vram_offset_y,
+-                     m_crtc_state.display_vram_left - m_crtc_state.regs.X, display_width, display_height, 0, false,
++                     (m_crtc_state.display_vram_left - m_crtc_state.regs.X) & VRAM_WIDTH_MASK, display_width, display_height, 0, false,
+                      false);
+       }
+       else
+diff --git a/src/core/gpu_sw_backend.cpp b/src/core/gpu_sw_backend.cpp
+index 8d35ce33..95282004 100644
+--- a/src/core/gpu_sw_backend.cpp
++++ b/src/core/gpu_sw_backend.cpp
+@@ -781,8 +781,10 @@ void GPU_SW_Backend::UpdateVRAM(uint32_t x, uint32_t y, uint32_t width, uint32_t
+       {
+         // TODO: Handle unaligned reads...
+         uint16_t* pixel_ptr = &dst_row_ptr[(x + col++) % VRAM_WIDTH];
++        /* A protected pixel uses up its word of the image all the same. */
++        const uint16_t src_pixel = *(src_ptr++);
+         if (((*pixel_ptr) & mask_and) == 0)
+-          *pixel_ptr = *(src_ptr++) | mask_or;
++          *pixel_ptr = src_pixel | mask_or;
+       }
+     }
+   }
+diff --git a/src/core/pad.cpp b/src/core/pad.cpp
+index 24a85e07..947d4906 100644
+--- a/src/core/pad.cpp
++++ b/src/core/pad.cpp
+@@ -190,8 +190,10 @@ bool Pad::DoState(StateWrapper& sw)
+   if (sw.IsReading() && m_active_device > ActiveDevice::Multitap)
+     return false;
+ 
+-  if (sw.IsReading() && IsTransmitting())
+-    m_transfer_event->Activate();
++  /* The transfer event is pending exactly while a byte is on the wire, whatever the system the state
++   * is loaded into was doing. */
++  if (sw.IsReading())
++    m_transfer_event->SetState(IsTransmitting());
+ 
+   return !sw.HasError();
+ }
