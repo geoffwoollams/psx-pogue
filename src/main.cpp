@@ -7,6 +7,8 @@
 #include "settings.h"
 #include "twin.h"
 
+#include "pogue_update.h"
+
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -34,7 +36,8 @@ static constexpr char USAGE[] =
   "      --windowed           starts in a window rather than full screen\n"
   "      --set NAME=VALUE     a setting\n"
   "      --bios PATH          the BIOS of a console you own, in place of the free one built in\n"
-  "  psx-pogue version\n";
+  "  psx-pogue version\n"
+  "  psx-pogue update                   gets the newest release and puts it in this one's place\n";
 
 static int s_log = STDERR_FILENO;
 static std::string s_ahead;
@@ -300,6 +303,13 @@ static int Main(int argc, char** argv)
   {
     std::puts(PSX_POGUE_VERSION);
     return 0;
+  }
+  if (command == "update" && argc == 2)
+  {
+    PogueUpdate update{};
+    update.name = "psx-pogue";
+    update.version = PSX_POGUE_VERSION;
+    return pogue_update(&update);
   }
   if (command == "info" && rest.size() == 1) return PrintGames(rest[0]);
   if (command == "settings" && rest.empty()) return PrintSettings();

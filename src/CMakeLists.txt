@@ -48,5 +48,5 @@ set_property(SOURCE names.S APPEND PROPERTY INCLUDE_DIRECTORIES ${CMAKE_CURRENT_
 target_compile_definitions(psx-pogue PRIVATE PSX_POGUE_VERSION="${PSX_POGUE_VERSION}")
 target_compile_options(psx-pogue PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wno-unused-parameter -Wno-unused-function>)
 target_include_directories(psx-pogue PRIVATE ${SWANSTATION}/src ${POGUE_OVERLAY}/examples)
-target_link_libraries(psx-pogue PRIVATE swan-libretro chdr-static glad miniz xxhash pogue-overlay-sdl3 SDL3::SDL3 Threads::Threads)
+target_link_libraries(psx-pogue PRIVATE swan-libretro chdr-static glad miniz xxhash pogue-overlay-sdl3 pogue-update SDL3::SDL3 Threads::Threads)
 target_link_options(psx-pogue PRIVATE -static-libstdc++ -static-libgcc -Wl,--gc-sections -Wl,-z,relro,-z,now)
