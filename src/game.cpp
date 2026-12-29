@@ -663,12 +663,16 @@ void MakeOverlay(const Launch& launch)
   if (video::Inside()) settings.bar = false;
   settings.log = [](void*, const char* line) { Log("menu: %s", line); };
   r.overlay = pogue_overlay_new(&settings);
-  if (settings.icon)
-    if (SDL_Surface* icon = SDL_LoadPNG(settings.icon))
-    {
-      SDL_SetWindowIcon(video::Window(), icon);
-      SDL_DestroySurface(icon);
-    }
+}
+
+void SetIcon()
+{
+  const char* path = std::getenv("POGUE_OVERLAY_ICON");
+  if (SDL_Surface* icon = path && *path ? SDL_LoadPNG(path) : nullptr)
+  {
+    SDL_SetWindowIcon(video::Window(), icon);
+    SDL_DestroySurface(icon);
+  }
 }
 
 int End(int status)
@@ -732,6 +736,7 @@ int Play(const Launch& launch)
     graphics::TryAnother(reason.c_str());
     return Fail("no-window", "no window with OpenGL 3.3 can be shown: " + reason), End(1);
   }
+  SetIcon();
   r.helper = pogue_overlay_sdl3_attach(r.overlay, video::Window());
   input::Share(r.helper);
   r.gl = pogue_overlay_gl_new(reinterpret_cast<PogueOverlayGLFunction (*)(const char*)>(SDL_GL_GetProcAddress));
