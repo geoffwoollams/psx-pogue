@@ -733,6 +733,7 @@ int Play(const Launch& launch)
     return Fail("no-window", "no window with OpenGL 3.3 can be shown: " + reason), End(1);
   }
   r.helper = pogue_overlay_sdl3_attach(r.overlay, video::Window());
+  input::Share(r.helper);
   r.gl = pogue_overlay_gl_new(reinterpret_cast<PogueOverlayGLFunction (*)(const char*)>(SDL_GL_GetProcAddress));
   video::Show();
   graphics::Opened();
