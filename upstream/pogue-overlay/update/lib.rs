@@ -10,6 +10,7 @@ struct PogueUpdate {
     program: *const c_char,
     ask: *const c_char,
     sums: *const c_char,
+    list: *const c_char,
 }
 
 extern "C" {
@@ -20,5 +21,5 @@ extern "C" {
 pub fn update(name: &str, version: &str) -> i32 {
     let text = |t: &str| CString::new(t).expect("a name without a 0");
     let (name, version) = (text(name), text(version));
-    unsafe { pogue_update(&PogueUpdate { name: name.as_ptr(), version: version.as_ptr(), program: null(), ask: null(), sums: null() }) }
+    unsafe { pogue_update(&PogueUpdate { name: name.as_ptr(), version: version.as_ptr(), program: null(), ask: null(), sums: null(), list: null() }) }
 }
