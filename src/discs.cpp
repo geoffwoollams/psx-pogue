@@ -591,7 +591,7 @@ std::vector<Game> FindGames(const fs::path& given, Problem* problem)
     return {};
   }
   Search search;
-  if (fs::is_directory(path, error)) search.Folder(path, 8);
+  if (fs::is_directory(path, error)) search.Folder(path, 12);
   else if (!IsFile(path) || !ValidUtf8(path.string()))
   {
     *problem = NOT_PLAYSTATION;
