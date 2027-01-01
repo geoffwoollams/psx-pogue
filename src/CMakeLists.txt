@@ -40,12 +40,12 @@ set(POGUE_OVERLAY_DEMO OFF)
 add_subdirectory(${POGUE_OVERLAY} pogue-overlay)
 
 # ---- the program
-add_executable(psx-pogue main.cpp audio.cpp cable.cpp cards.cpp net.cpp core.cpp discs.cpp game.cpp graphics.cpp input.cpp link.cpp peers.c script.cpp settings.cpp states.cpp
+add_executable(psx-pogue main.cpp audio.cpp cable.cpp cards.cpp net.cpp core.cpp crash.cpp discs.cpp game.cpp graphics.cpp input.cpp link.cpp peers.c script.cpp settings.cpp states.cpp
   twin.cpp video.cpp watch.cpp names.S ${POGUE_OVERLAY}/examples/pogue_overlay_gl.c)
 set_property(SOURCE peers.c PROPERTY COMPILE_DEFINITIONS _GNU_SOURCE)
 set_property(SOURCE names.S APPEND PROPERTY OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/names.txt)
 set_property(SOURCE names.S APPEND PROPERTY INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_definitions(psx-pogue PRIVATE PSX_POGUE_VERSION="${PSX_POGUE_VERSION}")
+target_compile_definitions(psx-pogue PRIVATE PSX_POGUE_VERSION="${PSX_POGUE_VERSION}" SWANSTATION_VERSION="${SWANSTATION_VERSION}")
 target_compile_options(psx-pogue PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wno-unused-parameter -Wno-unused-function>)
 target_include_directories(psx-pogue PRIVATE ${SWANSTATION}/src ${POGUE_OVERLAY}/examples)
 target_link_libraries(psx-pogue PRIVATE swan-libretro chdr-static glad miniz xxhash pogue-overlay-sdl3 pogue-update SDL3::SDL3 Threads::Threads)

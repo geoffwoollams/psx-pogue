@@ -3,6 +3,7 @@
 #include "audio.h"
 #include "cards.h"
 #include "core.h"
+#include "crash.h"
 #include "discs.h"
 #include "graphics.h"
 #include "input.h"
@@ -67,14 +68,16 @@ struct Runner
 };
 Runner r;
 
-void Crashed(int number)
+void Crashed(int number, siginfo_t* info, void* context)
 {
+  crashed::Where(number, info, context);
   if (!watch::Ending()) graphics::TryAnother("its driver crashed");
   cards::WriteInCrash();
   static const char log[] = "error crashed: the game's program stopped by mistake\n";
   static const char json[] = "{\"error\": {\"code\": \"crashed\", \"message\": \"the emulator stopped by mistake\"}}\n";
   [[maybe_unused]] ssize_t wrote = write(LogFile(), log, sizeof log - 1);
   wrote = write(STDOUT_FILENO, json, sizeof json - 1);
+  crashed::Callers();
   std::signal(number, SIG_DFL);
   raise(number);
 }
@@ -90,10 +93,11 @@ void HandleSignals()
   static uint8_t stack[1 << 16];
   const stack_t alternate{stack, 0, sizeof stack};
   sigaltstack(&alternate, nullptr);
+  crashed::Ready();
   // The core puts one of its own before that for SIGSEGV, and passes on what isn't its
   struct sigaction crash{};
-  crash.sa_handler = Crashed;
-  crash.sa_flags = SA_ONSTACK | SA_NODEFER;
+  crash.sa_sigaction = Crashed;
+  crash.sa_flags = SA_ONSTACK | SA_NODEFER | SA_SIGINFO;
   for (const int number : {SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL}) sigaction(number, &crash, nullptr);
 }
 
@@ -708,7 +712,7 @@ int Play(const Launch& launch)
     return Fail("data-folder", "can't write to " + data.string());
   if (!cards::Lock(cards_folder)) return Fail("already-running", "the game is running already");
   StartLog(graphics::AnotherTry());
-  Log("psx-pogue %s", PSX_POGUE_VERSION);
+  Log("psx-pogue %s, core %s", PSX_POGUE_VERSION, SWANSTATION_VERSION);
   if (!PlaceBios(launch.bios, core_folder)) return Fail("bad-bios", "not a PlayStation BIOS: " + launch.bios);
 
   core::Start start;
