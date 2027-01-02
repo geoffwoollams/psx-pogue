@@ -12,4 +12,5 @@
 #
 # ---- entries
 
-runtime psx-pogue2 c18b82cf0a7ccb67f3c0b0e22c0bea57f9d5037d3c6c7895bc9911e5ab18b23a 0 https://github.com/geoffwoollams/psx-pogue/releases/download/psx-pogue2/psx-pogue-x86_64.tar.xz
+runtime psx-pogue3 e4f71da871353eeaeed5006c2458404218e5bced79a1ecc4b54686a2febddce8 0 https://github.com/geoffwoollams/psx-pogue/releases/download/psx-pogue3/psx-pogue-x86_64.tar.xz
+#contents e4f71da871353eeaeed5006c2458404218e5bced79a1ecc4b54686a2febddce8 023328961388694de2e1688c832069034204ed33dfb149817f90367ece64dc21
