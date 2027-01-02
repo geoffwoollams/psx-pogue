@@ -704,5 +704,10 @@ else
     read -r good wrong <<< "$(grep '^[0-9]* [0-9]*$' "$work/players.log" || echo "0 1")"
     passed=$((passed + good)) failed=$((failed + wrong))
 fi
+# The picture of the window and what the desktop knows it by
+mkdir -p "$work/icon"
+env -u VK_DRIVER_FILES HOME="$work/icon" XDG_CONFIG_HOME="$work/icon" XDG_CACHE_HOME="$work/icon/cache" SDL_AUDIO_DRIVER=dummy PSX_POGUE_DATA="$work/icon/data" \
+    timeout -k 5 $((400 * ${slower:-1})) tests/hidden-desktop.sh x11 python3 -I tests/icon.py "$program" launch "$work/discs/Test Game (Europe).cue" --windowed
+case $? in 0) ok ;; 77) echo "(not tried: the window's picture or what the desktop knows it by, which needs an X server with xprop and xwininfo)" ;; *) bad "the window's picture or what the desktop knows it by" ;; esac
 echo "$passed passed, $failed failed"
 [ $failed = 0 ]
